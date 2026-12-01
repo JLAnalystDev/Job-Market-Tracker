@@ -17,6 +17,7 @@ from dotenv import load_dotenv
 ROOT_DIR = Path(__file__).resolve().parents[1]
 ACTOR_ID = "blackfalcondata/jobstreet-scraper"
 LOGGER = logging.getLogger("collect")
+DATASET_PAGE_SIZE = 1_000
 
 
 def load_search_terms() -> list[str]:
@@ -48,21 +49,44 @@ def term_slug(term: str) -> str:
     return slug or "search"
 
 
-def collect_term(client: ApifyClient, query: str, max_results: int) -> int:
-    started_at = datetime.now().astimezone().isoformat(timespec="seconds")
-    actor_input = build_actor_input(query, max_results)
-    LOGGER.info("Starting query=%r at %s", query, started_at)
+def response_value(response: Any, dict_key: str, attribute: str) -> Any:
+    if isinstance(response, dict):
+        return response.get(dict_key)
+    return getattr(response, attribute, None)
 
-    run = client.actor(ACTOR_ID).call(run_input=actor_input)
-    if not run or not run.get("defaultDatasetId"):
-        raise RuntimeError(f"Apify actor returned no dataset for query {query!r}")
 
-    items = list(client.dataset(run["defaultDatasetId"]).iterate_items())
+def normalize_dataset_item(item: Any) -> Any:
+    if isinstance(item, dict):
+        return item
+    model_dump = getattr(item, "model_dump", None)
+    if callable(model_dump):
+        return model_dump(mode="json", by_alias=True)
+    raise TypeError(f"Unsupported dataset item type: {type(item).__name__}")
+
+
+def fetch_dataset_items(client: ApifyClient, dataset_id: str) -> list[Any]:
+    dataset = client.dataset(dataset_id)
+    items = []
+    offset = 0
+
+    while True:
+        page = dataset.list_items(offset=offset, limit=DATASET_PAGE_SIZE)
+        page_items = response_value(page, "items", "items")
+        if not isinstance(page_items, list):
+            raise RuntimeError(f"Apify returned an invalid dataset page for {dataset_id}")
+
+        items.extend(normalize_dataset_item(item) for item in page_items)
+        offset += len(page_items)
+        if len(page_items) < DATASET_PAGE_SIZE:
+            return items
+
+
+def save_dataset_items(items: list[Any], filename_slug: str, label: str) -> int:
     output_path = (
         ROOT_DIR
         / "Data"
         / "Raw"
-        / f"jobstreet_{term_slug(query)}_{date.today().isoformat()}.json"
+        / f"jobstreet_{filename_slug}_{date.today().isoformat()}.json"
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open("w", encoding="utf-8") as output_file:
@@ -70,13 +94,41 @@ def collect_term(client: ApifyClient, query: str, max_results: int) -> int:
         output_file.write("\n")
 
     LOGGER.info(
-        "Completed query=%r at %s: %d results saved to %s",
-        query,
+        "Completed %s at %s: %d results saved to %s",
+        label,
         datetime.now().astimezone().isoformat(timespec="seconds"),
         len(items),
         output_path.relative_to(ROOT_DIR),
     )
     return len(items)
+
+
+def collect_term(client: ApifyClient, query: str, max_results: int) -> int:
+    started_at = datetime.now().astimezone().isoformat(timespec="seconds")
+    actor_input = build_actor_input(query, max_results)
+    LOGGER.info("Starting query=%r at %s", query, started_at)
+
+    run = client.actor(ACTOR_ID).call(run_input=actor_input)
+    dataset_id = response_value(run, "defaultDatasetId", "default_dataset_id")
+    if not dataset_id:
+        raise RuntimeError(f"Apify actor returned no dataset for query {query!r}")
+
+    items = fetch_dataset_items(client, dataset_id)
+    return save_dataset_items(items, term_slug(query), f"query={query!r}")
+
+
+def collect_run_id(client: ApifyClient, run_id: str) -> int:
+    run = client.run(run_id).get()
+    dataset_id = response_value(run, "defaultDatasetId", "default_dataset_id")
+    if not dataset_id:
+        raise RuntimeError(f"Apify run {run_id!r} was not found or has no dataset")
+
+    items = fetch_dataset_items(client, dataset_id)
+    return save_dataset_items(
+        items,
+        term_slug(run_id),
+        f"run_id={run_id!r}",
+    )
 
 
 def parse_args() -> argparse.Namespace:
@@ -92,9 +144,15 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Print planned actor inputs without calling Apify.",
     )
+    parser.add_argument(
+        "--run-id",
+        help="Download the dataset from an existing Apify run instead of starting new runs.",
+    )
     args = parser.parse_args()
     if args.max_results < 1:
         parser.error("--max-results must be at least 1")
+    if args.dry_run and args.run_id:
+        parser.error("--dry-run cannot be combined with --run-id")
     return args
 
 
@@ -104,10 +162,9 @@ def main() -> None:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     args = parse_args()
-    search_terms = load_search_terms()
-    load_dotenv(ROOT_DIR / ".env")
 
     if args.dry_run:
+        search_terms = load_search_terms()
         for term in search_terms:
             print(
                 json.dumps(
@@ -122,6 +179,7 @@ def main() -> None:
         )
         return
 
+    load_dotenv(ROOT_DIR / ".env")
     token = os.getenv("APIFY_TOKEN")
     if not token:
         raise RuntimeError(
@@ -129,7 +187,11 @@ def main() -> None:
         )
 
     client = ApifyClient(token)
-    for term in search_terms:
+    if args.run_id:
+        collect_run_id(client, args.run_id)
+        return
+
+    for term in load_search_terms():
         collect_term(client, term, args.max_results)
 
 
