@@ -5,7 +5,7 @@ import json
 import logging
 import os
 import re
-from datetime import date, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -20,28 +20,59 @@ LOGGER = logging.getLogger("collect")
 DATASET_PAGE_SIZE = 1_000
 
 
-def load_search_terms() -> list[str]:
+def load_search_config() -> tuple[list[str], str, str | None]:
     config_path = ROOT_DIR / "config" / "search.yaml"
     with config_path.open(encoding="utf-8") as config_file:
         config = yaml.safe_load(config_file)
 
-    terms = config.get("search_terms") if isinstance(config, dict) else None
+    if not isinstance(config, dict):
+        raise ValueError(f"{config_path} must contain a YAML mapping")
+
+    terms = config.get("search_terms")
     if not isinstance(terms, list) or not terms:
         raise ValueError(f"{config_path} must define a non-empty search_terms list")
     if any(not isinstance(term, str) or not term.strip() for term in terms):
         raise ValueError(f"{config_path} search_terms must contain non-empty strings")
-    return [term.strip() for term in terms]
+
+    sort_mode = config.get("sortMode", "relevance")
+    if not isinstance(sort_mode, str) or sort_mode not in {"date", "relevance"}:
+        raise ValueError(f"{config_path} sortMode must be 'date' or 'relevance'")
+
+    classification = config.get("classification")
+    if classification is not None:
+        if not isinstance(classification, str) or not classification.strip():
+            raise ValueError(f"{config_path} classification must be a non-empty string or null")
+        classification = classification.strip()
+
+    return [term.strip() for term in terms], sort_mode, classification
 
 
-def build_actor_input(query: str, max_results: int) -> dict[str, Any]:
-    return {
+def build_actor_input(
+    query: str,
+    max_results: int,
+    sort_mode: str = "relevance",
+    classification: str | None = None,
+) -> dict[str, Any]:
+    actor_input = {
         "query": query,
         "country": "PH",
         "maxResults": max_results,
-        "sortMode": "date",
+        "sortMode": sort_mode,
         "includeDetails": True,
         "incrementalMode": False,
     }
+    if classification is not None:
+        actor_input["classification"] = classification
+    return actor_input
+
+
+def select_search_terms(search_terms: list[str], requested_term: str | None) -> list[str]:
+    if requested_term is None:
+        return search_terms
+    term = requested_term.strip()
+    if not term:
+        raise ValueError("--term must not be empty")
+    return [term]
 
 
 def term_slug(term: str) -> str:
@@ -82,16 +113,22 @@ def fetch_dataset_items(client: ApifyClient, dataset_id: str) -> list[Any]:
 
 
 def save_dataset_items(items: list[Any], filename_slug: str, label: str) -> int:
-    output_path = (
-        ROOT_DIR
-        / "Data"
-        / "Raw"
-        / f"jobstreet_{filename_slug}_{date.today().isoformat()}.json"
-    )
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    with output_path.open("w", encoding="utf-8") as output_file:
-        json.dump(items, output_file, ensure_ascii=False, indent=2)
-        output_file.write("\n")
+    timestamp = datetime.now().astimezone().strftime("%Y-%m-%d_%H%M")
+    output_dir = ROOT_DIR / "Data" / "Raw"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    filename_stem = f"jobstreet_{filename_slug}_{timestamp}"
+    suffix = 0
+    while True:
+        collision_suffix = f"_{suffix}" if suffix else ""
+        output_path = output_dir / f"{filename_stem}{collision_suffix}.json"
+        try:
+            with output_path.open("x", encoding="utf-8") as output_file:
+                json.dump(items, output_file, ensure_ascii=False, indent=2)
+                output_file.write("\n")
+        except FileExistsError:
+            suffix += 1
+            continue
+        break
 
     LOGGER.info(
         "Completed %s at %s: %d results saved to %s",
@@ -103,9 +140,15 @@ def save_dataset_items(items: list[Any], filename_slug: str, label: str) -> int:
     return len(items)
 
 
-def collect_term(client: ApifyClient, query: str, max_results: int) -> int:
+def collect_term(
+    client: ApifyClient,
+    query: str,
+    max_results: int,
+    sort_mode: str = "relevance",
+    classification: str | None = None,
+) -> int:
     started_at = datetime.now().astimezone().isoformat(timespec="seconds")
-    actor_input = build_actor_input(query, max_results)
+    actor_input = build_actor_input(query, max_results, sort_mode, classification)
     LOGGER.info("Starting query=%r at %s", query, started_at)
 
     run = client.actor(ACTOR_ID).call(run_input=actor_input)
@@ -148,11 +191,19 @@ def parse_args() -> argparse.Namespace:
         "--run-id",
         help="Download the dataset from an existing Apify run instead of starting new runs.",
     )
+    parser.add_argument(
+        "--term",
+        help="Run only this search term instead of all terms in config/search.yaml.",
+    )
     args = parser.parse_args()
     if args.max_results < 1:
         parser.error("--max-results must be at least 1")
     if args.dry_run and args.run_id:
         parser.error("--dry-run cannot be combined with --run-id")
+    if args.run_id and args.term:
+        parser.error("--term cannot be combined with --run-id")
+    if args.term is not None and not args.term.strip():
+        parser.error("--term must not be empty")
     return args
 
 
@@ -164,11 +215,17 @@ def main() -> None:
     args = parse_args()
 
     if args.dry_run:
-        search_terms = load_search_terms()
+        search_terms, sort_mode, classification = load_search_config()
+        search_terms = select_search_terms(search_terms, args.term)
         for term in search_terms:
             print(
                 json.dumps(
-                    build_actor_input(term, args.max_results),
+                    build_actor_input(
+                        term,
+                        args.max_results,
+                        sort_mode,
+                        classification,
+                    ),
                     ensure_ascii=False,
                     indent=2,
                 )
@@ -191,8 +248,10 @@ def main() -> None:
         collect_run_id(client, args.run_id)
         return
 
-    for term in load_search_terms():
-        collect_term(client, term, args.max_results)
+    search_terms, sort_mode, classification = load_search_config()
+    search_terms = select_search_terms(search_terms, args.term)
+    for term in search_terms:
+        collect_term(client, term, args.max_results, sort_mode, classification)
 
 
 if __name__ == "__main__":

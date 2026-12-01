@@ -97,7 +97,7 @@ job-market-tracker/
 ## 5. Cleaning Rules (`clean.py`)
 Input: all raw JSON files. Output: `Data/Clean/jobs_clean.csv`.
 
-1. **Drop personal data first:** `contactName`, `extractedEmails`, `extractedPhones`, `phoneNumber`, `applyEmail`, and any other contact field.
+1. **Drop personal data first:** `contactName`, `contactEmail`, `contactPhone`, `socialProfiles`, `extractedEmails`, `extractedPhones`, `phoneNumber`, `applyEmail`, and any other contact field.
 2. **Deduplicate** on the posting's job ID; keep the latest `collected_date`.
 3. **Title normalization** → `title_clean`:
    - lowercase, trim, collapse spaces

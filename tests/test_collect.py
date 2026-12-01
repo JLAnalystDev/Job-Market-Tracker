@@ -1,5 +1,6 @@
 import json
-from pathlib import Path
+import re
+from datetime import datetime
 from types import SimpleNamespace
 
 from pydantic import BaseModel
@@ -56,6 +57,10 @@ def test_collect_term_accepts_pydantic_run_and_dataset_page(tmp_path, monkeypatc
 
     assert collect.collect_term(client, "data analyst", 20) == 1
     output = next((tmp_path / "Data" / "Raw").glob("jobstreet_data-analyst_*.json"))
+    assert re.fullmatch(
+        r"jobstreet_data-analyst_\d{4}-\d{2}-\d{2}_\d{4}",
+        output.stem,
+    )
     assert json.loads(output.read_text(encoding="utf-8")) == [{"job_id": "abc"}]
     assert client.dataset_ids == ["dataset-1"]
 
@@ -90,3 +95,79 @@ def test_fetch_dataset_items_reads_multiple_pages_and_supports_dict_page(monkeyp
         {"job_id": "3"},
     ]
     assert dataset.offsets == [0, 2]
+
+
+def test_search_configures_sort_mode_and_optional_classification(tmp_path, monkeypatch):
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "search.yaml").write_text(
+        "sortMode: relevance\n"
+        "classification: Information & Communication Technology\n"
+        "search_terms:\n"
+        "  - data analyst\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(collect, "ROOT_DIR", tmp_path)
+
+    terms, sort_mode, classification = collect.load_search_config()
+
+    assert terms == ["data analyst"]
+    assert sort_mode == "relevance"
+    assert classification == "Information & Communication Technology"
+    assert collect.build_actor_input("data analyst", 20, sort_mode, classification) == {
+        "query": "data analyst",
+        "country": "PH",
+        "maxResults": 20,
+        "sortMode": "relevance",
+        "includeDetails": True,
+        "incrementalMode": False,
+        "classification": "Information & Communication Technology",
+    }
+
+
+def test_search_config_allows_classification_to_be_unset(tmp_path, monkeypatch):
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "search.yaml").write_text(
+        "sortMode: relevance\nclassification: null\nsearch_terms:\n  - data analyst\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(collect, "ROOT_DIR", tmp_path)
+
+    terms, sort_mode, classification = collect.load_search_config()
+
+    assert terms == ["data analyst"]
+    assert sort_mode == "relevance"
+    assert classification is None
+    assert "classification" not in collect.build_actor_input(
+        "data analyst",
+        20,
+        sort_mode,
+        classification,
+    )
+
+
+def test_select_search_terms_uses_only_requested_term():
+    terms = ["data analyst", "business analyst"]
+
+    assert collect.select_search_terms(terms, None) == terms
+    assert collect.select_search_terms(terms, " custom search ") == ["custom search"]
+
+
+def test_save_dataset_items_avoids_same_minute_overwrites(tmp_path, monkeypatch):
+    fixed_time = datetime(2026, 12, 1, 16, 5)
+    monkeypatch.setattr(
+        collect,
+        "datetime",
+        SimpleNamespace(now=lambda: fixed_time),
+    )
+    monkeypatch.setattr(collect, "ROOT_DIR", tmp_path)
+
+    collect.save_dataset_items([{"id": 1}], "data-analyst", "first run")
+    collect.save_dataset_items([{"id": 2}], "data-analyst", "second run")
+
+    output_dir = tmp_path / "Data" / "Raw"
+    first = output_dir / "jobstreet_data-analyst_2026-12-01_1605.json"
+    second = output_dir / "jobstreet_data-analyst_2026-12-01_1605_1.json"
+    assert json.loads(first.read_text(encoding="utf-8")) == [{"id": 1}]
+    assert json.loads(second.read_text(encoding="utf-8")) == [{"id": 2}]
