@@ -1,0 +1,39 @@
+metro_cebu:
+  - Cebu City
+  - Mandaue
+  - Lapu-Lapu
+  - Talisay
+  - Consolacion
+  - Liloan
+  - Compostela
+  - Cordova
+  - Minglanilla
+  - Naga
+naga:
+  city: Naga
+  province: Cebu
+regions:
+  metro_manila:
+    - Metro Manila
+    - Manila
+    - Quezon City
+    - Makati
+    - Taguig
+    - Pasig
+    - Mandaluyong
+    - Pasay
+    - Parañaque
+    - Las Piñas
+    - Muntinlupa
+    - Marikina
+    - Caloocan
+    - Malabon
+    - Navotas
+    - Valenzuela
+    - San Juan
+  davao:
+    - Davao
+    - Davao City
+  remote:
+    - Remote
+  other: Other

@@ -1,0 +1,33 @@
+skills:
+  SQL:
+    - SQL
+    - Structured Query Language
+  Excel:
+    - Excel
+    - Microsoft Excel
+  Python:
+    - Python
+  Power BI:
+    - Power BI
+    - PowerBI
+  Tableau:
+    - Tableau
+  R:
+    - R
+    - RStudio
+  statistics:
+    - statistics
+    - statistical analysis
+  data visualization:
+    - data visualization
+    - data visualisation
+  data analysis:
+    - data analysis
+    - data analytics
+  ETL:
+    - ETL
+    - extract transform load
+  dashboarding:
+    - dashboard
+    - dashboards
+    - dashboarding
