@@ -112,7 +112,7 @@ def main() -> None:
     parser.add_argument(
         "--only",
         nargs="+",
-        choices=[f"Q{number}" for number in range(1, 9)],
+        choices=[f"Q{number}" for number in range(1, 10)],
         help="Run only the selected query IDs; defaults to all queries.",
     )
     args = parser.parse_args()

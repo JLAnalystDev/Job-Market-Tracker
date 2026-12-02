@@ -1,6 +1,7 @@
 import csv
 import json
 import re
+import sys
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -77,6 +78,7 @@ def test_collect_term_accepts_pydantic_run_and_dataset_page(tmp_path, monkeypatc
     assert rows[0]["location"] == "ph"
     assert rows[0]["total"] == "58"
     assert rows[0]["results_saved"] == "1"
+    assert rows[0]["source"] == "run_log"
     assert client.run_ids == ["run-1"]
 
 
@@ -102,6 +104,7 @@ def test_collect_term_logs_parse_warning_and_writes_blank_total(
     assert rows[0]["location"] == "cebu"
     assert rows[0]["total"] == ""
     assert rows[0]["results_saved"] == "0"
+    assert rows[0]["source"] == "run_log"
     assert "Could not parse" in caplog.text
 
 
@@ -161,7 +164,7 @@ def test_search_configures_sort_mode_and_optional_classification(tmp_path, monke
     assert terms == ["data analyst"]
     assert sort_mode == "relevance"
     assert classification == "Information & Communication Technology"
-    assert locations == [None]
+    assert locations == [collect.SearchLocation(None, 20)]
     assert collect.build_actor_input("data analyst", 20, sort_mode, classification) == {
         "query": "data analyst",
         "country": "PH",
@@ -187,7 +190,7 @@ def test_search_config_allows_classification_to_be_unset(tmp_path, monkeypatch):
     assert terms == ["data analyst"]
     assert sort_mode == "relevance"
     assert classification is None
-    assert locations == [None]
+    assert locations == [collect.SearchLocation(None, 20)]
     assert "classification" not in collect.build_actor_input(
         "data analyst",
         20,
@@ -210,8 +213,10 @@ def test_location_config_and_actor_input_include_location_only_when_set(tmp_path
         "sortMode: relevance\n"
         "classification: null\n"
         "locations:\n"
-        "  - null\n"
-        "  - Cebu\n"
+        "  - name: null\n"
+        "    max_results: 20\n"
+        "  - name: Cebu\n"
+        "    max_results: 100\n"
         "search_terms:\n"
         "  - data analyst\n",
         encoding="utf-8",
@@ -221,7 +226,10 @@ def test_location_config_and_actor_input_include_location_only_when_set(tmp_path
     terms, sort_mode, classification, locations = collect.load_search_config()
 
     assert terms == ["data analyst"]
-    assert locations == [None, "Cebu"]
+    assert locations == [
+        collect.SearchLocation(None, 20),
+        collect.SearchLocation("Cebu", 100),
+    ]
     assert collect.build_actor_input("data analyst", 20, sort_mode, classification) == {
         "query": "data analyst",
         "country": "PH",
@@ -239,13 +247,57 @@ def test_location_config_and_actor_input_include_location_only_when_set(tmp_path
     )["location"] == "Cebu"
 
 
-def test_location_override_can_select_city_or_ph_wide():
-    locations = [None, "Cebu"]
+def test_location_override_can_select_city_or_ph_and_max_results_override():
+    locations = [
+        collect.SearchLocation(None, 20),
+        collect.SearchLocation("Cebu", 100),
+    ]
 
     assert collect.select_locations(locations, None) == locations
-    assert collect.select_locations(locations, "Cebu") == ["Cebu"]
-    assert collect.select_locations(locations, "ph") == [None]
-    assert collect.select_locations(locations, " PH ") == [None]
+    assert collect.select_locations(locations, "Cebu") == [
+        collect.SearchLocation("Cebu", 100)
+    ]
+    assert collect.select_locations(locations, "ph") == [
+        collect.SearchLocation(None, 20)
+    ]
+    assert collect.select_locations(locations, " PH ", 35) == [
+        collect.SearchLocation(None, 35)
+    ]
+    assert collect.select_locations(locations, "Davao") == [
+        collect.SearchLocation("Davao", 20)
+    ]
+
+
+def test_dry_run_uses_per_location_caps_and_command_line_override(
+    monkeypatch,
+    capsys,
+):
+    config = (
+        ["data analyst"],
+        "relevance",
+        None,
+        [
+            collect.SearchLocation(None, 20),
+            collect.SearchLocation("Cebu", 100),
+        ],
+    )
+    monkeypatch.setattr(collect, "load_search_config", lambda: config)
+    monkeypatch.setattr(sys, "argv", ["collect.py", "--dry-run"])
+
+    collect.main()
+
+    default_caps = re.findall(r'"maxResults": (\d+)', capsys.readouterr().out)
+    assert default_caps == ["20", "100"]
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["collect.py", "--dry-run", "--max-results", "35"],
+    )
+    collect.main()
+
+    override_caps = re.findall(r'"maxResults": (\d+)', capsys.readouterr().out)
+    assert override_caps == ["35", "35"]
 
 
 def test_save_dataset_items_avoids_same_minute_overwrites(tmp_path, monkeypatch):

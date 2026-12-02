@@ -6,6 +6,11 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+if __package__:
+    from .search_totals import ensure_search_totals_csv
+else:
+    from search_totals import ensure_search_totals_csv
+
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 DATABASE_PATH = ROOT_DIR / "Data" / "jobs.db"
@@ -91,6 +96,8 @@ def _required_value(value: str | None, field: str, row_number: int) -> str:
 
 
 def _parse_value(value: str | None, column: str, row_number: int) -> Any:
+    if column in BOOLEAN_COLUMNS and (value is None or not value.strip()):
+        return 0
     if value is None or not value.strip():
         return None
 
@@ -170,6 +177,7 @@ def load_data(
     schema = schema_path.read_text(encoding="utf-8")
     _, job_rows = _read_csv(jobs_path)
     _, skill_rows = _read_csv(job_skills_path)
+    ensure_search_totals_csv(search_totals_path)
     _, search_total_rows = _read_csv(search_totals_path)
 
     database_path.parent.mkdir(parents=True, exist_ok=True)
@@ -234,14 +242,16 @@ def load_data(
                 row.get("results_saved"),
                 "results_saved",
                 row_number,
+                optional=True,
             )
+            source = _required_value(row.get("source"), "source", row_number)
             connection.execute(
                 """
                 INSERT INTO search_totals
-                    (collected_date, term, location, total, results_saved)
-                VALUES (?, ?, ?, ?, ?)
+                    (collected_date, term, location, total, results_saved, source)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (collected_date, term, location, total, results_saved),
+                (collected_date, term, location, total, results_saved, source),
             )
 
         counts = {

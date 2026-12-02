@@ -240,6 +240,18 @@ def test_core_and_broad_role_flags_and_title_normalization():
     ) == (False, True)
 
 
+def test_core_classification_checks_all_title_segments_but_keeps_first_clean_segment():
+    record = fixture_record(
+        title="iQor Cebu (On-site) | Reporting Analyst - Salesforce & Power BI"
+    )
+
+    cleaned, _, _ = clean.clean_records([record], location_config())
+
+    assert cleaned[0]["title_clean"] == "iqor cebu"
+    assert cleaned[0]["is_core_data_role"] is True
+    assert cleaned[0]["is_broad_analyst"] is False
+
+
 def test_salary_conversion_and_outlier_flag():
     hourly = fixture_record(
         jobId="hourly",

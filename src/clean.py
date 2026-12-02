@@ -112,6 +112,10 @@ def clean_title(title: Any) -> str:
     return value
 
 
+def clean_title_segments(title: Any) -> list[str]:
+    return [clean_title(segment) for segment in str(title or "").split("|")]
+
+
 def _compile_phrase_pattern(phrases: Any, setting_name: str) -> re.Pattern[str]:
     if not isinstance(phrases, list) or not all(
         isinstance(phrase, str) and phrase.strip() for phrase in phrases
@@ -157,6 +161,27 @@ def classify_title(
         and not is_core
         and not bool(title_filters["broad_exclusions"].search(title_clean))
     )
+    return is_core, is_broad
+
+
+def classify_title_segments(
+    title: Any,
+    title_filters: dict[str, re.Pattern[str]],
+) -> tuple[bool, bool]:
+    segments = [segment for segment in clean_title_segments(title) if segment]
+    has_core_term = any(
+        title_filters["core_terms"].search(segment) for segment in segments
+    )
+    has_core_exclusion = any(
+        title_filters["core_exclusions"].search(segment) for segment in segments
+    )
+    is_core = has_core_term and not has_core_exclusion
+
+    has_analyst_term = any(ANALYST_TERM.search(segment) for segment in segments)
+    has_broad_exclusion = any(
+        title_filters["broad_exclusions"].search(segment) for segment in segments
+    )
+    is_broad = has_analyst_term and not is_core and not has_broad_exclusion
     return is_core, is_broad
 
 
@@ -480,8 +505,12 @@ def transform_record(
         is_davao,
     ) = location_flags(safe_record, locations)
     title = _text(safe_record.get("title"))
-    title_clean = clean_title(title)
-    is_core_data_role, is_broad_analyst = classify_title(title_clean, title_filters)
+    title_segments = clean_title_segments(title)
+    title_clean = title_segments[0] if title_segments else ""
+    is_core_data_role, is_broad_analyst = classify_title_segments(
+        title,
+        title_filters,
+    )
     scraped_at = _text(safe_record.get("scrapedAt"))
     output = {
         "jobId": job_id,

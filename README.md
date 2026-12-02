@@ -12,7 +12,7 @@ Track data analyst-type job postings in the Philippines, with a focus on Metro C
 
 ## Data Collection
 
-Each completed search appends its actor-reported total and saved result count to `Data\search_totals.csv`. If the actor log has no parseable Page 1 total, collection continues, logs a warning, and leaves `total` blank for that run.
+Search terms and per-location result caps are configured in `config\search.yaml`; `--max-results` overrides every configured cap for a one-off run. Each completed search appends its actor-reported total, saved result count, and `source=run_log` to `Data\search_totals.csv`. If the actor log has no parseable Page 1 total, collection continues, logs a warning, and leaves `total` blank for that run. Use `python src\backfill_totals.py` once to append the supplied historical totals; it skips entries already present.
 
 ## Data Cleaning
 
@@ -32,7 +32,7 @@ Run `python src\load.py` to recreate `Data\jobs.db` from `SQL\schema.sql` and lo
 
 ## Weekly Pipeline
 
-Run `run_weekly.bat` to activate `.venv` and execute collection, cleaning, skill extraction, and database loading in order. The pipeline stops if collection creates no new raw files and writes a dated log to `logs\pipeline_YYYY-MM-DD.log`; the batch wrapper also appends console output to `logs\run_weekly.log`.
+Run `run_weekly.bat` to activate `.venv` and execute collection using the per-location caps, cleaning, skill extraction, and database loading in order. The pipeline stops if collection creates no new raw files and writes a dated log to `logs\pipeline_YYYY-MM-DD.log`; the batch wrapper also appends console output to `logs\run_weekly.log`. Historical totals backfill is a separate one-time operation and is not included in the pipeline.
 
 ## Dashboard
 

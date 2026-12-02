@@ -47,6 +47,7 @@ def run_pipeline(
     raw_dir = root_dir / "Data" / "Raw"
     raw_files_before = {path.resolve() for path in raw_dir.glob("*.json")}
 
+    # Leave --max-results unset so collection uses the configured cap per location.
     _run_step(root_dir, pipeline_logger, *PIPELINE_STEPS[0])
 
     raw_files_after = {path.resolve() for path in raw_dir.glob("*.json")}

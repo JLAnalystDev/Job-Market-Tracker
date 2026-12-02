@@ -54,5 +54,6 @@ CREATE TABLE search_totals (
     term           TEXT,
     location       TEXT,
     total          INTEGER,
-    results_saved  INTEGER
+    results_saved  INTEGER,
+    source         TEXT
 );

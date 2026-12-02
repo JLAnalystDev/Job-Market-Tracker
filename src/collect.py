@@ -1,11 +1,11 @@
 """Collect JobStreet PH listings using the configured Apify actor."""
 
 import argparse
-import csv
 import json
 import logging
 import os
 import re
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -14,15 +14,27 @@ import yaml
 from apify_client import ApifyClient
 from dotenv import load_dotenv
 
+if __package__:
+    from .search_totals import append_search_total_row
+else:
+    from search_totals import append_search_total_row
+
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 ACTOR_ID = "blackfalcondata/jobstreet-scraper"
 LOGGER = logging.getLogger("collect")
 DATASET_PAGE_SIZE = 1_000
+DEFAULT_MAX_RESULTS = 20
 SEARCH_TOTALS_PATH = ROOT_DIR / "Data" / "search_totals.csv"
 
 
-def load_search_config() -> tuple[list[str], str, str | None, list[str | None]]:
+@dataclass(frozen=True)
+class SearchLocation:
+    name: str | None
+    max_results: int
+
+
+def load_search_config() -> tuple[list[str], str, str | None, list[SearchLocation]]:
     config_path = ROOT_DIR / "config" / "search.yaml"
     with config_path.open(encoding="utf-8") as config_file:
         config = yaml.safe_load(config_file)
@@ -46,21 +58,51 @@ def load_search_config() -> tuple[list[str], str, str | None, list[str | None]]:
             raise ValueError(f"{config_path} classification must be a non-empty string or null")
         classification = classification.strip()
 
-    locations = config.get("locations", [None])
+    locations = config.get(
+        "locations",
+        [{"name": None, "max_results": DEFAULT_MAX_RESULTS}],
+    )
     if not isinstance(locations, list) or not locations:
         raise ValueError(f"{config_path} locations must be a non-empty list")
-    if any(
-        location is not None
-        and (not isinstance(location, str) or not location.strip())
-        for location in locations
-    ):
-        raise ValueError(f"{config_path} locations must contain non-empty strings or null")
+    parsed_locations = []
+    seen_locations = set()
+    for location in locations:
+        if isinstance(location, dict):
+            name = location.get("name")
+            max_results = location.get("max_results")
+        else:
+            name = location
+            max_results = DEFAULT_MAX_RESULTS
+        if name is not None and (
+            not isinstance(name, str) or not name.strip()
+        ):
+            raise ValueError(
+                f"{config_path} location names must be non-empty strings or null"
+            )
+        if (
+            not isinstance(max_results, int)
+            or isinstance(max_results, bool)
+            or max_results < 1
+        ):
+            raise ValueError(
+                f"{config_path} max_results must be a positive integer for each location"
+            )
+        normalized_name = name.strip().casefold() if isinstance(name, str) else "ph"
+        if normalized_name in seen_locations:
+            raise ValueError(f"{config_path} contains duplicate location {name!r}")
+        seen_locations.add(normalized_name)
+        parsed_locations.append(
+            SearchLocation(
+                name.strip() if isinstance(name, str) else None,
+                max_results,
+            )
+        )
 
     return (
         [term.strip() for term in terms],
         sort_mode,
         classification,
-        [location.strip() if isinstance(location, str) else None for location in locations],
+        parsed_locations,
     )
 
 
@@ -96,15 +138,37 @@ def select_search_terms(search_terms: list[str], requested_term: str | None) -> 
 
 
 def select_locations(
-    locations: list[str | None],
+    locations: list[SearchLocation],
     requested_location: str | None,
-) -> list[str | None]:
-    if requested_location is None:
-        return locations
-    location = requested_location.strip()
-    if not location or location.casefold() == "ph":
-        return [None]
-    return [location]
+    max_results_override: int | None = None,
+) -> list[SearchLocation]:
+    selected = locations
+    if requested_location is not None:
+        requested = requested_location.strip()
+        name = None if not requested or requested.casefold() == "ph" else requested
+        matching = next(
+            (
+                location
+                for location in locations
+                if (
+                    location.name.casefold() if location.name is not None else "ph"
+                )
+                == (name.casefold() if name is not None else "ph")
+            ),
+            None,
+        )
+        selected = [
+            matching
+            if matching is not None
+            else SearchLocation(name, DEFAULT_MAX_RESULTS)
+        ]
+
+    if max_results_override is not None:
+        selected = [
+            SearchLocation(location.name, max_results_override)
+            for location in selected
+        ]
+    return selected
 
 
 def term_slug(term: str) -> str:
@@ -199,25 +263,17 @@ def append_search_total(
     total: int | None,
     results_saved: int,
 ) -> None:
-    SEARCH_TOTALS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    needs_header = (
-        not SEARCH_TOTALS_PATH.exists() or SEARCH_TOTALS_PATH.stat().st_size == 0
+    append_search_total_row(
+        SEARCH_TOTALS_PATH,
+        {
+            "collected_date": datetime.now().astimezone().date().isoformat(),
+            "term": term,
+            "location": term_slug(location) if location else "ph",
+            "total": "" if total is None else total,
+            "results_saved": results_saved,
+            "source": "run_log",
+        },
     )
-    with SEARCH_TOTALS_PATH.open("a", encoding="utf-8", newline="") as output_file:
-        writer = csv.writer(output_file)
-        if needs_header:
-            writer.writerow(
-                ["collected_date", "term", "location", "total", "results_saved"]
-            )
-        writer.writerow(
-            [
-                datetime.now().astimezone().date().isoformat(),
-                term,
-                term_slug(location) if location else "ph",
-                "" if total is None else total,
-                results_saved,
-            ]
-        )
 
 
 def read_run_total(client: ApifyClient, run_id: str | None) -> int | None:
@@ -299,8 +355,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--max-results",
         type=int,
-        default=20,
-        help="Maximum results per search term (default: 20).",
+        default=None,
+        help="Override the configured per-location result caps.",
     )
     parser.add_argument(
         "--dry-run",
@@ -322,7 +378,7 @@ def parse_args() -> argparse.Namespace:
         help="Override configured locations for this run; use 'ph' or omit the value for PH-wide.",
     )
     args = parser.parse_args()
-    if args.max_results < 1:
+    if args.max_results is not None and args.max_results < 1:
         parser.error("--max-results must be at least 1")
     if args.dry_run and args.run_id:
         parser.error("--dry-run cannot be combined with --run-id")
@@ -345,17 +401,17 @@ def main() -> None:
     if args.dry_run:
         search_terms, sort_mode, classification, locations = load_search_config()
         search_terms = select_search_terms(search_terms, args.term)
-        locations = select_locations(locations, args.location)
+        locations = select_locations(locations, args.location, args.max_results)
         for term in search_terms:
             for location in locations:
                 print(
                     json.dumps(
                         build_actor_input(
                             term,
-                            args.max_results,
+                            location.max_results,
                             sort_mode,
                             classification,
-                            location,
+                            location.name,
                         ),
                         ensure_ascii=False,
                         indent=2,
@@ -381,16 +437,16 @@ def main() -> None:
 
     search_terms, sort_mode, classification, locations = load_search_config()
     search_terms = select_search_terms(search_terms, args.term)
-    locations = select_locations(locations, args.location)
+    locations = select_locations(locations, args.location, args.max_results)
     for term in search_terms:
         for location in locations:
             collect_term(
                 client,
                 term,
-                args.max_results,
+                location.max_results,
                 sort_mode,
                 classification,
-                location,
+                location.name,
             )
 
 

@@ -1,8 +1,10 @@
 sortMode: relevance
 classification: null
 locations:
-  - null
-  - Cebu
+  - name: null
+    max_results: 20
+  - name: Cebu
+    max_results: 100
 search_terms:
   - data analyst
   - business analyst

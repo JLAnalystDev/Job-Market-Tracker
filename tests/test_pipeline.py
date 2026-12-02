@@ -29,12 +29,15 @@ def test_pipeline_runs_steps_in_order_after_collection_saves_files(
     monkeypatch,
 ):
     executed_scripts = []
+    collection_args = None
     raw_dir = tmp_path / "Data" / "Raw"
 
     def fake_run(command, **kwargs):
+        nonlocal collection_args
         script = command[1].split("\\")[-1]
         executed_scripts.append(script)
         if script == "collect.py":
+            collection_args = command[2:]
             raw_dir.mkdir(parents=True, exist_ok=True)
             (raw_dir / "collected.json").write_text("[]", encoding="utf-8")
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
@@ -52,4 +55,5 @@ def test_pipeline_runs_steps_in_order_after_collection_saves_files(
         "extract_skills.py",
         "load.py",
     ]
+    assert collection_args == []
     assert summary == {"raw_files_collected": 1, "steps_completed": 4}

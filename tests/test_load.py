@@ -168,7 +168,14 @@ def pipeline_inputs(tmp_path):
     with search_totals_path.open("w", encoding="utf-8", newline="") as output_file:
         writer = csv.DictWriter(
             output_file,
-            fieldnames=["collected_date", "term", "location", "total", "results_saved"],
+            fieldnames=[
+                "collected_date",
+                "term",
+                "location",
+                "total",
+                "results_saved",
+                "source",
+            ],
         )
         writer.writeheader()
         writer.writerows(
@@ -179,6 +186,7 @@ def pipeline_inputs(tmp_path):
                     "location": "ph",
                     "total": "100",
                     "results_saved": "20",
+                    "source": "run_log",
                 },
                 {
                     "collected_date": "2026-12-01",
@@ -186,13 +194,15 @@ def pipeline_inputs(tmp_path):
                     "location": "cebu",
                     "total": "25",
                     "results_saved": "10",
+                    "source": "run_log",
                 },
                 {
                     "collected_date": "2026-12-01",
                     "term": "BI analyst",
                     "location": "ph",
                     "total": "",
-                    "results_saved": "5",
+                    "results_saved": "",
+                    "source": "run_log",
                 },
             ]
         )
@@ -241,10 +251,19 @@ def test_load_upserts_jobs_and_populates_skills_without_descriptions(pipeline_in
         ).fetchall()
         search_totals = connection.execute(
             """
-            SELECT collected_date, term, location, total, results_saved
+            SELECT collected_date, term, location, total, results_saved, source
             FROM search_totals
             ORDER BY term, location
             """
+        ).fetchall()
+        boolean_columns = sorted(load.BOOLEAN_COLUMNS)
+        boolean_sql = ", ".join(
+            expression
+            for column in boolean_columns
+            for expression in (f"typeof({column})", column)
+        )
+        boolean_rows = connection.execute(
+            f"SELECT {boolean_sql} FROM jobs ORDER BY job_id"
         ).fetchall()
         job_columns = {
             row[1] for row in connection.execute("PRAGMA table_info(jobs)")
@@ -260,10 +279,14 @@ def test_load_upserts_jobs_and_populates_skills_without_descriptions(pipeline_in
         ("job-2", "Python"),
     ]
     assert search_totals == [
-        ("2026-12-01", "BI analyst", "ph", None, 5),
-        ("2026-12-01", "data analyst", "cebu", 25, 10),
-        ("2026-12-01", "data analyst", "ph", 100, 20),
+        ("2026-12-01", "BI analyst", "ph", None, None, "run_log"),
+        ("2026-12-01", "data analyst", "cebu", 25, 10, "run_log"),
+        ("2026-12-01", "data analyst", "ph", 100, 20, "run_log"),
     ]
+    for row in boolean_rows:
+        for index in range(0, len(row), 2):
+            assert row[index] == "integer"
+            assert row[index + 1] in (0, 1)
     assert "description" not in job_columns
     assert "contactEmail" not in job_columns
     assert {"first_seen_date", "last_seen_date"} <= job_columns
