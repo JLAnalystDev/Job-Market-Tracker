@@ -58,7 +58,7 @@ def test_collect_term_accepts_pydantic_run_and_dataset_page(tmp_path, monkeypatc
     assert collect.collect_term(client, "data analyst", 20) == 1
     output = next((tmp_path / "Data" / "Raw").glob("jobstreet_data-analyst_*.json"))
     assert re.fullmatch(
-        r"jobstreet_data-analyst_\d{4}-\d{2}-\d{2}_\d{4}",
+        r"jobstreet_data-analyst_ph_\d{4}-\d{2}-\d{2}_\d{4}",
         output.stem,
     )
     assert json.loads(output.read_text(encoding="utf-8")) == [{"job_id": "abc"}]
@@ -109,11 +109,12 @@ def test_search_configures_sort_mode_and_optional_classification(tmp_path, monke
     )
     monkeypatch.setattr(collect, "ROOT_DIR", tmp_path)
 
-    terms, sort_mode, classification = collect.load_search_config()
+    terms, sort_mode, classification, locations = collect.load_search_config()
 
     assert terms == ["data analyst"]
     assert sort_mode == "relevance"
     assert classification == "Information & Communication Technology"
+    assert locations == [None]
     assert collect.build_actor_input("data analyst", 20, sort_mode, classification) == {
         "query": "data analyst",
         "country": "PH",
@@ -134,11 +135,12 @@ def test_search_config_allows_classification_to_be_unset(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(collect, "ROOT_DIR", tmp_path)
 
-    terms, sort_mode, classification = collect.load_search_config()
+    terms, sort_mode, classification, locations = collect.load_search_config()
 
     assert terms == ["data analyst"]
     assert sort_mode == "relevance"
     assert classification is None
+    assert locations == [None]
     assert "classification" not in collect.build_actor_input(
         "data analyst",
         20,
@@ -154,6 +156,51 @@ def test_select_search_terms_uses_only_requested_term():
     assert collect.select_search_terms(terms, " custom search ") == ["custom search"]
 
 
+def test_location_config_and_actor_input_include_location_only_when_set(tmp_path, monkeypatch):
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "search.yaml").write_text(
+        "sortMode: relevance\n"
+        "classification: null\n"
+        "locations:\n"
+        "  - null\n"
+        "  - Cebu\n"
+        "search_terms:\n"
+        "  - data analyst\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(collect, "ROOT_DIR", tmp_path)
+
+    terms, sort_mode, classification, locations = collect.load_search_config()
+
+    assert terms == ["data analyst"]
+    assert locations == [None, "Cebu"]
+    assert collect.build_actor_input("data analyst", 20, sort_mode, classification) == {
+        "query": "data analyst",
+        "country": "PH",
+        "maxResults": 20,
+        "sortMode": "relevance",
+        "includeDetails": True,
+        "incrementalMode": False,
+    }
+    assert collect.build_actor_input(
+        "data analyst",
+        20,
+        sort_mode,
+        classification,
+        "Cebu",
+    )["location"] == "Cebu"
+
+
+def test_location_override_can_select_city_or_ph_wide():
+    locations = [None, "Cebu"]
+
+    assert collect.select_locations(locations, None) == locations
+    assert collect.select_locations(locations, "Cebu") == ["Cebu"]
+    assert collect.select_locations(locations, "ph") == [None]
+    assert collect.select_locations(locations, " PH ") == [None]
+
+
 def test_save_dataset_items_avoids_same_minute_overwrites(tmp_path, monkeypatch):
     fixed_time = datetime(2026, 12, 1, 16, 5)
     monkeypatch.setattr(
@@ -167,7 +214,22 @@ def test_save_dataset_items_avoids_same_minute_overwrites(tmp_path, monkeypatch)
     collect.save_dataset_items([{"id": 2}], "data-analyst", "second run")
 
     output_dir = tmp_path / "Data" / "Raw"
-    first = output_dir / "jobstreet_data-analyst_2026-12-01_1605.json"
-    second = output_dir / "jobstreet_data-analyst_2026-12-01_1605_1.json"
+    first = output_dir / "jobstreet_data-analyst_ph_2026-12-01_1605.json"
+    second = output_dir / "jobstreet_data-analyst_ph_2026-12-01_1605_1.json"
     assert json.loads(first.read_text(encoding="utf-8")) == [{"id": 1}]
     assert json.loads(second.read_text(encoding="utf-8")) == [{"id": 2}]
+
+
+def test_save_dataset_items_includes_location_in_filename(tmp_path, monkeypatch):
+    fixed_time = datetime(2026, 12, 1, 16, 40)
+    monkeypatch.setattr(
+        collect,
+        "datetime",
+        SimpleNamespace(now=lambda: fixed_time),
+    )
+    monkeypatch.setattr(collect, "ROOT_DIR", tmp_path)
+
+    collect.save_dataset_items([], "data-analyst", "Cebu search", "Cebu")
+
+    output = tmp_path / "Data" / "Raw" / "jobstreet_data-analyst_cebu_2026-12-01_1640.json"
+    assert output.exists()

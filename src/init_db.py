@@ -1,3 +1,4 @@
+
 """Initialize the SQLite database from SQL/schema.sql."""
 
 import sqlite3

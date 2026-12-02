@@ -20,7 +20,7 @@ LOGGER = logging.getLogger("collect")
 DATASET_PAGE_SIZE = 1_000
 
 
-def load_search_config() -> tuple[list[str], str, str | None]:
+def load_search_config() -> tuple[list[str], str, str | None, list[str | None]]:
     config_path = ROOT_DIR / "config" / "search.yaml"
     with config_path.open(encoding="utf-8") as config_file:
         config = yaml.safe_load(config_file)
@@ -44,7 +44,22 @@ def load_search_config() -> tuple[list[str], str, str | None]:
             raise ValueError(f"{config_path} classification must be a non-empty string or null")
         classification = classification.strip()
 
-    return [term.strip() for term in terms], sort_mode, classification
+    locations = config.get("locations", [None])
+    if not isinstance(locations, list) or not locations:
+        raise ValueError(f"{config_path} locations must be a non-empty list")
+    if any(
+        location is not None
+        and (not isinstance(location, str) or not location.strip())
+        for location in locations
+    ):
+        raise ValueError(f"{config_path} locations must contain non-empty strings or null")
+
+    return (
+        [term.strip() for term in terms],
+        sort_mode,
+        classification,
+        [location.strip() if isinstance(location, str) else None for location in locations],
+    )
 
 
 def build_actor_input(
@@ -52,6 +67,7 @@ def build_actor_input(
     max_results: int,
     sort_mode: str = "relevance",
     classification: str | None = None,
+    location: str | None = None,
 ) -> dict[str, Any]:
     actor_input = {
         "query": query,
@@ -63,6 +79,8 @@ def build_actor_input(
     }
     if classification is not None:
         actor_input["classification"] = classification
+    if location is not None:
+        actor_input["location"] = location
     return actor_input
 
 
@@ -73,6 +91,18 @@ def select_search_terms(search_terms: list[str], requested_term: str | None) -> 
     if not term:
         raise ValueError("--term must not be empty")
     return [term]
+
+
+def select_locations(
+    locations: list[str | None],
+    requested_location: str | None,
+) -> list[str | None]:
+    if requested_location is None:
+        return locations
+    location = requested_location.strip()
+    if not location or location.casefold() == "ph":
+        return [None]
+    return [location]
 
 
 def term_slug(term: str) -> str:
@@ -112,11 +142,17 @@ def fetch_dataset_items(client: ApifyClient, dataset_id: str) -> list[Any]:
             return items
 
 
-def save_dataset_items(items: list[Any], filename_slug: str, label: str) -> int:
+def save_dataset_items(
+    items: list[Any],
+    filename_slug: str,
+    label: str,
+    location: str | None = None,
+) -> int:
     timestamp = datetime.now().astimezone().strftime("%Y-%m-%d_%H%M")
     output_dir = ROOT_DIR / "Data" / "Raw"
     output_dir.mkdir(parents=True, exist_ok=True)
-    filename_stem = f"jobstreet_{filename_slug}_{timestamp}"
+    location_slug = term_slug(location) if location else "ph"
+    filename_stem = f"jobstreet_{filename_slug}_{location_slug}_{timestamp}"
     suffix = 0
     while True:
         collision_suffix = f"_{suffix}" if suffix else ""
@@ -146,10 +182,17 @@ def collect_term(
     max_results: int,
     sort_mode: str = "relevance",
     classification: str | None = None,
+    location: str | None = None,
 ) -> int:
     started_at = datetime.now().astimezone().isoformat(timespec="seconds")
-    actor_input = build_actor_input(query, max_results, sort_mode, classification)
-    LOGGER.info("Starting query=%r at %s", query, started_at)
+    actor_input = build_actor_input(
+        query,
+        max_results,
+        sort_mode,
+        classification,
+        location,
+    )
+    LOGGER.info("Starting query=%r location=%r at %s", query, location, started_at)
 
     run = client.actor(ACTOR_ID).call(run_input=actor_input)
     dataset_id = response_value(run, "defaultDatasetId", "default_dataset_id")
@@ -157,7 +200,12 @@ def collect_term(
         raise RuntimeError(f"Apify actor returned no dataset for query {query!r}")
 
     items = fetch_dataset_items(client, dataset_id)
-    return save_dataset_items(items, term_slug(query), f"query={query!r}")
+    return save_dataset_items(
+        items,
+        term_slug(query),
+        f"query={query!r} location={location!r}",
+        location,
+    )
 
 
 def collect_run_id(client: ApifyClient, run_id: str) -> int:
@@ -195,6 +243,12 @@ def parse_args() -> argparse.Namespace:
         "--term",
         help="Run only this search term instead of all terms in config/search.yaml.",
     )
+    parser.add_argument(
+        "--location",
+        nargs="?",
+        const="ph",
+        help="Override configured locations for this run; use 'ph' or omit the value for PH-wide.",
+    )
     args = parser.parse_args()
     if args.max_results < 1:
         parser.error("--max-results must be at least 1")
@@ -202,6 +256,8 @@ def parse_args() -> argparse.Namespace:
         parser.error("--dry-run cannot be combined with --run-id")
     if args.run_id and args.term:
         parser.error("--term cannot be combined with --run-id")
+    if args.run_id and args.location is not None:
+        parser.error("--location cannot be combined with --run-id")
     if args.term is not None and not args.term.strip():
         parser.error("--term must not be empty")
     return args
@@ -215,24 +271,27 @@ def main() -> None:
     args = parse_args()
 
     if args.dry_run:
-        search_terms, sort_mode, classification = load_search_config()
+        search_terms, sort_mode, classification, locations = load_search_config()
         search_terms = select_search_terms(search_terms, args.term)
+        locations = select_locations(locations, args.location)
         for term in search_terms:
-            print(
-                json.dumps(
-                    build_actor_input(
-                        term,
-                        args.max_results,
-                        sort_mode,
-                        classification,
-                    ),
-                    ensure_ascii=False,
-                    indent=2,
+            for location in locations:
+                print(
+                    json.dumps(
+                        build_actor_input(
+                            term,
+                            args.max_results,
+                            sort_mode,
+                            classification,
+                            location,
+                        ),
+                        ensure_ascii=False,
+                        indent=2,
+                    )
                 )
-            )
         LOGGER.info(
-            "Dry run complete: %d search terms planned; no API calls made",
-            len(search_terms),
+            "Dry run complete: %d term/location combinations planned; no API calls made",
+            len(search_terms) * len(locations),
         )
         return
 
@@ -248,10 +307,19 @@ def main() -> None:
         collect_run_id(client, args.run_id)
         return
 
-    search_terms, sort_mode, classification = load_search_config()
+    search_terms, sort_mode, classification, locations = load_search_config()
     search_terms = select_search_terms(search_terms, args.term)
+    locations = select_locations(locations, args.location)
     for term in search_terms:
-        collect_term(client, term, args.max_results, sort_mode, classification)
+        for location in locations:
+            collect_term(
+                client,
+                term,
+                args.max_results,
+                sort_mode,
+                classification,
+                location,
+            )
 
 
 if __name__ == "__main__":
