@@ -40,7 +40,11 @@ SELECT
         100.0 * r.metro_cebu_skill_n / NULLIF(t.metro_cebu_n, 0),
         1
     ) AS metro_cebu_pct,
-    t.metro_cebu_n
+    t.metro_cebu_n,
+    CASE
+        WHEN r.ph_skill_n < 15 OR r.metro_cebu_skill_n < 15 THEN 1
+        ELSE 0
+    END AS small_sample
 FROM ranked AS r
 CROSS JOIN core_totals AS t
 WHERE r.ph_rank <= 15
@@ -117,7 +121,8 @@ SELECT
     COALESCE(s.n, 0) AS n,
     t.total_n,
     t.salaried_n,
-    ROUND(100.0 * t.salaried_n / NULLIF(t.total_n, 0), 1) AS coverage_pct
+    ROUND(100.0 * t.salaried_n / NULLIF(t.total_n, 0), 1) AS coverage_pct,
+    CASE WHEN COALESCE(s.n, 0) < 15 THEN 1 ELSE 0 END AS small_sample
 FROM region_totals AS t
 CROSS JOIN salary_fields AS f
 LEFT JOIN salary_stats AS s
@@ -152,7 +157,11 @@ skill_salary AS (
 SELECT
     skill_name,
     COUNT(DISTINCT job_id) AS n,
-    ROUND(AVG(monthly_salary), 2) AS avg_monthly_salary
+    ROUND(AVG(monthly_salary), 2) AS avg_monthly_salary,
+    CASE
+        WHEN COUNT(DISTINCT job_id) < 15 THEN 1
+        ELSE 0
+    END AS small_sample
 FROM skill_salary
 GROUP BY skill_name
 HAVING COUNT(DISTINCT job_id) >= 5
@@ -192,7 +201,8 @@ SELECT
     ROUND(
         100.0 * n / NULLIF(SUM(n) OVER (PARTITION BY scope, region), 0),
         1
-    ) AS share_pct
+    ) AS share_pct,
+    CASE WHEN n < 15 THEN 1 ELSE 0 END AS small_sample
 FROM arrangement_counts
 ORDER BY scope, region, n DESC, work_arrangement;
 
@@ -233,14 +243,30 @@ FROM ranked
 WHERE rank <= 10
 ORDER BY list_type, rank;
 
--- Q6: Naga Cebu vs Naga Bicol vs Metro Cebu core posting counts
+-- Q6: All-job and core-job counts for Naga Cebu, Naga Bicol, and Metro Cebu
 SELECT
-    COUNT(*) AS all_core_n,
-    SUM(CASE WHEN is_naga = 1 THEN 1 ELSE 0 END) AS naga_cebu_core_n,
-    SUM(CASE WHEN is_naga_bicol = 1 THEN 1 ELSE 0 END) AS naga_bicol_core_n,
-    SUM(CASE WHEN is_metro_cebu = 1 THEN 1 ELSE 0 END) AS metro_cebu_core_n
+    'Naga Cebu' AS area,
+    SUM(CASE WHEN is_naga = 1 THEN 1 ELSE 0 END) AS all_jobs_n,
+    SUM(CASE
+        WHEN is_naga = 1 AND is_core_data_role = 1 THEN 1 ELSE 0
+    END) AS core_jobs_n
 FROM jobs
-WHERE is_core_data_role = 1;
+UNION ALL
+SELECT
+    'Naga Bicol',
+    SUM(CASE WHEN is_naga_bicol = 1 THEN 1 ELSE 0 END),
+    SUM(CASE
+        WHEN is_naga_bicol = 1 AND is_core_data_role = 1 THEN 1 ELSE 0
+    END)
+FROM jobs
+UNION ALL
+SELECT
+    'Metro Cebu',
+    SUM(CASE WHEN is_metro_cebu = 1 THEN 1 ELSE 0 END),
+    SUM(CASE
+        WHEN is_metro_cebu = 1 AND is_core_data_role = 1 THEN 1 ELSE 0
+    END)
+FROM jobs;
 
 -- Q7: Weekly core-role posting volume by posted date and first-seen date
 WITH posting_dates AS (
@@ -309,38 +335,58 @@ FROM ranked_applicants
 GROUP BY experience_level
 ORDER BY experience_level;
 
--- Q9: Weekly search totals by term and location, including PH vs Cebu share
-WITH weekly_search AS (
+-- Q9: Latest weekly PH and Cebu search totals and Cebu share of PH total
+WITH weekly_snapshots AS (
     SELECT
         date(
             collected_date,
             '-' || ((CAST(strftime('%w', collected_date) AS INTEGER) + 6) % 7)
                 || ' days'
         ) AS week_start,
+        collected_date AS snapshot_date,
         term,
         LOWER(location) AS location,
-        SUM(total) AS total,
-        SUM(results_saved) AS results_saved,
-        COUNT(*) AS n,
-        COUNT(total) AS total_n
+        total,
+        ROW_NUMBER() OVER (
+            PARTITION BY
+                date(
+                    collected_date,
+                    '-' || ((CAST(strftime('%w', collected_date) AS INTEGER) + 6) % 7)
+                        || ' days'
+                ),
+                term,
+                LOWER(location)
+            ORDER BY collected_date DESC, rowid DESC
+        ) AS snapshot_rank
     FROM search_totals
     WHERE collected_date IS NOT NULL
       AND date(collected_date) IS NOT NULL
-    GROUP BY week_start, term, LOWER(location)
+      AND total IS NOT NULL
+      AND LOWER(location) IN ('ph', 'cebu')
+),
+latest_snapshots AS (
+    SELECT week_start, snapshot_date, term, location, total
+    FROM weekly_snapshots
+    WHERE snapshot_rank = 1
+),
+weekly_totals AS (
+    SELECT
+        week_start,
+        term,
+        MAX(CASE WHEN location = 'ph' THEN total END) AS ph_total,
+        MAX(CASE WHEN location = 'ph' THEN snapshot_date END) AS ph_snapshot_date,
+        MAX(CASE WHEN location = 'cebu' THEN total END) AS cebu_total,
+        MAX(CASE WHEN location = 'cebu' THEN snapshot_date END) AS cebu_snapshot_date
+    FROM latest_snapshots
+    GROUP BY week_start, term
 )
 SELECT
     week_start,
     term,
-    location,
-    total,
-    results_saved,
-    n,
-    total_n,
-    SUM(total) OVER (PARTITION BY week_start, term) AS term_week_total,
-    ROUND(
-        100.0 * total
-            / NULLIF(SUM(total) OVER (PARTITION BY week_start, term), 0),
-        1
-    ) AS share_pct
-FROM weekly_search
-ORDER BY week_start, term, location;
+    ph_total,
+    ph_snapshot_date,
+    cebu_total,
+    cebu_snapshot_date,
+    ROUND(100.0 * cebu_total / NULLIF(ph_total, 0), 1) AS cebu_share_pct
+FROM weekly_totals
+ORDER BY week_start, term;

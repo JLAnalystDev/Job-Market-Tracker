@@ -78,7 +78,7 @@ def pipeline_inputs(tmp_path):
             "is_core_data_role": "True",
             "is_broad_analyst": "False",
             "is_metro_cebu": "True",
-            "is_naga": "False",
+            "is_naga": "True",
             "is_naga_bicol": "False",
             "is_metro_manila": "False",
             "is_davao": "False",
@@ -140,7 +140,7 @@ def pipeline_inputs(tmp_path):
             "is_broad_analyst": "False",
             "is_metro_cebu": "False",
             "is_naga": "False",
-            "is_naga_bicol": "False",
+            "is_naga_bicol": "True",
             "is_metro_manila": "True",
             "is_davao": "False",
             "description": "local-only text must not be stored",
@@ -197,6 +197,22 @@ def pipeline_inputs(tmp_path):
                     "source": "run_log",
                 },
                 {
+                    "collected_date": "2026-12-02",
+                    "term": "data analyst",
+                    "location": "ph",
+                    "total": "110",
+                    "results_saved": "20",
+                    "source": "run_log",
+                },
+                {
+                    "collected_date": "2026-12-02",
+                    "term": "data analyst",
+                    "location": "cebu",
+                    "total": "30",
+                    "results_saved": "15",
+                    "source": "run_log",
+                },
+                {
                     "collected_date": "2026-12-01",
                     "term": "BI analyst",
                     "location": "ph",
@@ -231,7 +247,7 @@ def test_load_upserts_jobs_and_populates_skills_without_descriptions(pipeline_in
         "jobs": 2,
         "skills": 3,
         "job_skills": 3,
-        "search_totals": 3,
+        "search_totals": 5,
     }
     assert second_counts == first_counts
 
@@ -253,7 +269,7 @@ def test_load_upserts_jobs_and_populates_skills_without_descriptions(pipeline_in
             """
             SELECT collected_date, term, location, total, results_saved, source
             FROM search_totals
-            ORDER BY term, location
+            ORDER BY term, location, collected_date
             """
         ).fetchall()
         boolean_columns = sorted(load.BOOLEAN_COLUMNS)
@@ -281,7 +297,9 @@ def test_load_upserts_jobs_and_populates_skills_without_descriptions(pipeline_in
     assert search_totals == [
         ("2026-12-01", "BI analyst", "ph", None, None, "run_log"),
         ("2026-12-01", "data analyst", "cebu", 25, 10, "run_log"),
+        ("2026-12-02", "data analyst", "cebu", 30, 15, "run_log"),
         ("2026-12-01", "data analyst", "ph", 100, 20, "run_log"),
+        ("2026-12-02", "data analyst", "ph", 110, 20, "run_log"),
     ]
     for row in boolean_rows:
         for index in range(0, len(row), 2):
@@ -316,12 +334,30 @@ def test_all_analysis_queries_execute_against_loaded_fixture(pipeline_inputs):
     ]
     assert all(result["columns"] for result in results)
 
+    for query_id in ("Q1", "Q2", "Q3", "Q4"):
+        result = next(item for item in results if item["query_id"] == query_id)
+        small_sample_index = result["columns"].index("small_sample")
+        assert all(row[small_sample_index] == 1 for row in result["rows"])
+
     q7_rows = next(result["rows"] for result in results if result["query_id"] == "Q7")
     assert {row[0] for row in q7_rows} == {"posted_date", "first_seen_date"}
 
+    q6_rows = next(result["rows"] for result in results if result["query_id"] == "Q6")
+    assert q6_rows == [
+        ("Naga Cebu", 0, 0),
+        ("Naga Bicol", 1, 0),
+        ("Metro Cebu", 1, 1),
+    ]
+
     q9_rows = next(result["rows"] for result in results if result["query_id"] == "Q9")
-    data_analyst_cebu = next(
-        row for row in q9_rows if row[1] == "data analyst" and row[2] == "cebu"
-    )
-    assert data_analyst_cebu[3] == 25
-    assert data_analyst_cebu[-1] == 20.0
+    assert q9_rows == [
+        (
+            "2026-11-30",
+            "data analyst",
+            110,
+            "2026-12-02",
+            30,
+            "2026-12-02",
+            27.3,
+        )
+    ]
