@@ -26,6 +26,8 @@ Run `python src\extract_skills.py` to read local descriptions from `Data\Clean\d
 
 ## Database and Analysis
 
+Run `python src\load.py` to recreate `Data\jobs.db` from `SQL\schema.sql` and load `Data\Clean\jobs_clean.csv` plus `Data\Clean\job_skills.csv`. The loader upserts jobs, skills, and job-skill links, ignores unrecognized CSV fields, and never stores descriptions. Run `python src\run_queries.py` to print all labelled analysis queries as tables; pass `--only Q1 Q2` (or any query IDs from Q1 to Q8) to run a subset. SQL uses snake_case database columns corresponding to the cleaned CSV fields.
+
 ## Dashboard
 
 ## Findings
