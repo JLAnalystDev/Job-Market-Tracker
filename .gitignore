@@ -5,3 +5,4 @@ __pycache__/
 .ipynb_checkpoints/
 Data/Raw/
 Data/jobs.db
+Data/Clean/descriptions_local.csv
