@@ -33,6 +33,8 @@ def pipeline_inputs(tmp_path):
         "postedDate",
         "scrapedAt",
         "collected_date",
+        "first_seen_date",
+        "last_seen_date",
         "applicantCount",
         "companyIndustry",
         "companySize",
@@ -66,7 +68,11 @@ def pipeline_inputs(tmp_path):
             "salaryCurrency": "PHP",
             "has_salary": "True",
             "salary_outlier": "False",
+            "postedDate": "2026-11-30",
+            "scrapedAt": "2026-12-01T10:00:00Z",
             "collected_date": "2026-12-01",
+            "first_seen_date": "2026-11-30",
+            "last_seen_date": "2026-12-01",
             "applicantCount": "12",
             "search_terms": "data analyst",
             "is_core_data_role": "True",
@@ -96,7 +102,11 @@ def pipeline_inputs(tmp_path):
             "salaryCurrency": "PHP",
             "has_salary": "True",
             "salary_outlier": "False",
+            "postedDate": "2026-11-30",
+            "scrapedAt": "2026-12-01T10:00:00Z",
             "collected_date": "2026-12-01",
+            "first_seen_date": "2026-11-30",
+            "last_seen_date": "2026-12-01",
             "applicantCount": "15",
             "search_terms": "data analyst; reporting analyst",
             "is_core_data_role": "True",
@@ -120,7 +130,11 @@ def pipeline_inputs(tmp_path):
             "workArrangement": "onsite",
             "has_salary": "False",
             "salary_outlier": "False",
+            "postedDate": "2026-12-01",
+            "scrapedAt": "2026-12-02T10:00:00Z",
             "collected_date": "2026-12-02",
+            "first_seen_date": "2026-12-02",
+            "last_seen_date": "2026-12-02",
             "applicantCount": "2",
             "is_core_data_role": "False",
             "is_broad_analyst": "False",
@@ -150,25 +164,65 @@ def pipeline_inputs(tmp_path):
             ]
         )
 
+    search_totals_path = tmp_path / "search_totals.csv"
+    with search_totals_path.open("w", encoding="utf-8", newline="") as output_file:
+        writer = csv.DictWriter(
+            output_file,
+            fieldnames=["collected_date", "term", "location", "total", "results_saved"],
+        )
+        writer.writeheader()
+        writer.writerows(
+            [
+                {
+                    "collected_date": "2026-12-01",
+                    "term": "data analyst",
+                    "location": "ph",
+                    "total": "100",
+                    "results_saved": "20",
+                },
+                {
+                    "collected_date": "2026-12-01",
+                    "term": "data analyst",
+                    "location": "cebu",
+                    "total": "25",
+                    "results_saved": "10",
+                },
+                {
+                    "collected_date": "2026-12-01",
+                    "term": "BI analyst",
+                    "location": "ph",
+                    "total": "",
+                    "results_saved": "5",
+                },
+            ]
+        )
+
     database_path = tmp_path / "jobs.db"
-    return jobs_path, skills_path, database_path
+    return jobs_path, skills_path, search_totals_path, database_path
 
 
 def test_load_upserts_jobs_and_populates_skills_without_descriptions(pipeline_inputs):
-    jobs_path, skills_path, database_path = pipeline_inputs
+    jobs_path, skills_path, search_totals_path, database_path = pipeline_inputs
 
     first_counts = load.load_data(
         database_path=database_path,
         jobs_path=jobs_path,
         job_skills_path=skills_path,
+        search_totals_path=search_totals_path,
     )
     second_counts = load.load_data(
         database_path=database_path,
         jobs_path=jobs_path,
         job_skills_path=skills_path,
+        search_totals_path=search_totals_path,
     )
 
-    assert first_counts == {"jobs": 2, "skills": 3, "job_skills": 3}
+    assert first_counts == {
+        "jobs": 2,
+        "skills": 3,
+        "job_skills": 3,
+        "search_totals": 3,
+    }
     assert second_counts == first_counts
 
     with sqlite3.connect(database_path) as connection:
@@ -185,6 +239,13 @@ def test_load_upserts_jobs_and_populates_skills_without_descriptions(pipeline_in
             ORDER BY j.job_id, s.skill_name
             """
         ).fetchall()
+        search_totals = connection.execute(
+            """
+            SELECT collected_date, term, location, total, results_saved
+            FROM search_totals
+            ORDER BY term, location
+            """
+        ).fetchall()
         job_columns = {
             row[1] for row in connection.execute("PRAGMA table_info(jobs)")
         }
@@ -198,16 +259,23 @@ def test_load_upserts_jobs_and_populates_skills_without_descriptions(pipeline_in
         ("job-1", "SQL"),
         ("job-2", "Python"),
     ]
+    assert search_totals == [
+        ("2026-12-01", "BI analyst", "ph", None, 5),
+        ("2026-12-01", "data analyst", "cebu", 25, 10),
+        ("2026-12-01", "data analyst", "ph", 100, 20),
+    ]
     assert "description" not in job_columns
     assert "contactEmail" not in job_columns
+    assert {"first_seen_date", "last_seen_date"} <= job_columns
 
 
 def test_all_analysis_queries_execute_against_loaded_fixture(pipeline_inputs):
-    jobs_path, skills_path, database_path = pipeline_inputs
+    jobs_path, skills_path, search_totals_path, database_path = pipeline_inputs
     load.load_data(
         database_path=database_path,
         jobs_path=jobs_path,
         job_skills_path=skills_path,
+        search_totals_path=search_totals_path,
     )
 
     results = run_queries.execute_queries(database_path=database_path)
@@ -221,5 +289,16 @@ def test_all_analysis_queries_execute_against_loaded_fixture(pipeline_inputs):
         "Q6",
         "Q7",
         "Q8",
+        "Q9",
     ]
     assert all(result["columns"] for result in results)
+
+    q7_rows = next(result["rows"] for result in results if result["query_id"] == "Q7")
+    assert {row[0] for row in q7_rows} == {"posted_date", "first_seen_date"}
+
+    q9_rows = next(result["rows"] for result in results if result["query_id"] == "Q9")
+    data_analyst_cebu = next(
+        row for row in q9_rows if row[1] == "data analyst" and row[2] == "cebu"
+    )
+    assert data_analyst_cebu[3] == 25
+    assert data_analyst_cebu[-1] == 20.0

@@ -12,9 +12,11 @@ Track data analyst-type job postings in the Philippines, with a focus on Metro C
 
 ## Data Collection
 
+Each completed search appends its actor-reported total and saved result count to `Data\search_totals.csv`. If the actor log has no parseable Page 1 total, collection continues, logs a warning, and leaves `total` blank for that run.
+
 ## Data Cleaning
 
-Run `python src\clean.py` to process every JSON file in `Data\Raw\`. The cleaner drops contact and other listed PII fields before transformation, deduplicates by `jobId` using the latest `scrapedAt`, and records all matching search queries in `search_terms`. Use `python src\clean.py --jobs-only` to leave the local descriptions file unchanged.
+Run `python src\clean.py` to process every JSON file in `Data\Raw\`. The cleaner drops contact and other listed PII fields before transformation, deduplicates by `jobId` using the latest `scrapedAt`, records all matching search queries in `search_terms`, and adds `first_seen_date` / `last_seen_date` across the raw files. Use `python src\clean.py --jobs-only` to leave the local descriptions file unchanged.
 
 The public clean output is `Data\Clean\jobs_clean.csv`; descriptions and their HTML/Markdown variants are excluded from it. The latest description for each job is written only to `Data\Clean\descriptions_local.csv`, which is git-ignored and intended for local skill extraction.
 
@@ -26,7 +28,11 @@ Run `python src\extract_skills.py` to read local descriptions from `Data\Clean\d
 
 ## Database and Analysis
 
-Run `python src\load.py` to recreate `Data\jobs.db` from `SQL\schema.sql` and load `Data\Clean\jobs_clean.csv` plus `Data\Clean\job_skills.csv`. The loader upserts jobs, skills, and job-skill links, ignores unrecognized CSV fields, and never stores descriptions. Run `python src\run_queries.py` to print all labelled analysis queries as tables; pass `--only Q1 Q2` (or any query IDs from Q1 to Q8) to run a subset. SQL uses snake_case database columns corresponding to the cleaned CSV fields.
+Run `python src\load.py` to recreate `Data\jobs.db` from `SQL\schema.sql` and load `Data\Clean\jobs_clean.csv`, `Data\Clean\job_skills.csv`, and `Data\search_totals.csv`. The loader upserts jobs, skills, and job-skill links, ignores unrecognized CSV fields, and never stores descriptions. Run `python src\run_queries.py` to print all labelled analysis queries as tables; pass `--only Q1 Q2` (or any query IDs from Q1 to Q9) to run a subset. SQL uses snake_case database columns corresponding to the cleaned CSV fields.
+
+## Weekly Pipeline
+
+Run `run_weekly.bat` to activate `.venv` and execute collection, cleaning, skill extraction, and database loading in order. The pipeline stops if collection creates no new raw files and writes a dated log to `logs\pipeline_YYYY-MM-DD.log`; the batch wrapper also appends console output to `logs\run_weekly.log`.
 
 ## Dashboard
 

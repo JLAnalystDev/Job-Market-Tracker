@@ -60,6 +60,8 @@ JOB_FIELDS = [
     "postedDate",
     "scrapedAt",
     "collected_date",
+    "first_seen_date",
+    "last_seen_date",
     "applicantCount",
     "companyIndustry",
     "companySize",
@@ -505,6 +507,8 @@ def transform_record(
         "postedDate": _iso_date(safe_record.get("postedDate")),
         "scrapedAt": scraped_at,
         "collected_date": _iso_date(scraped_at),
+        "first_seen_date": _iso_date(scraped_at),
+        "last_seen_date": _iso_date(scraped_at),
         "applicantCount": safe_record.get("applicantCount"),
         "companyIndustry": _text(safe_record.get("companyIndustry")),
         "companySize": _text(safe_record.get("companySize")),
@@ -561,9 +565,32 @@ def clean_records(
             continue
 
         current["search_terms"].update(search_terms)
+        seen_dates = [
+            seen_date
+            for seen_date in (
+                current["row"]["first_seen_date"],
+                row["first_seen_date"],
+            )
+            if seen_date
+        ]
+        first_seen_date = min(seen_dates) if seen_dates else ""
+        seen_dates = [
+            seen_date
+            for seen_date in (
+                current["row"]["last_seen_date"],
+                row["last_seen_date"],
+            )
+            if seen_date
+        ]
+        last_seen_date = max(seen_dates) if seen_dates else ""
         if _record_is_newer(safe_record, current["row"]):
+            row["first_seen_date"] = first_seen_date
+            row["last_seen_date"] = last_seen_date
             current["row"] = row
             current["description"] = description
+        else:
+            current["row"]["first_seen_date"] = first_seen_date
+            current["row"]["last_seen_date"] = last_seen_date
 
     cleaned_rows = []
     descriptions = []

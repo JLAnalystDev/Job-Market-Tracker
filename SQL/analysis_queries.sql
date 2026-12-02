@@ -242,20 +242,31 @@ SELECT
 FROM jobs
 WHERE is_core_data_role = 1;
 
--- Q7: Weekly core-role posting volume by collected date
+-- Q7: Weekly core-role posting volume by posted date and first-seen date
+WITH posting_dates AS (
+    SELECT 'posted_date' AS date_basis, posted_date AS posting_date
+    FROM jobs
+    WHERE is_core_data_role = 1
+      AND posted_date IS NOT NULL
+      AND date(posted_date) IS NOT NULL
+    UNION ALL
+    SELECT 'first_seen_date' AS date_basis, first_seen_date AS posting_date
+    FROM jobs
+    WHERE is_core_data_role = 1
+      AND first_seen_date IS NOT NULL
+      AND date(first_seen_date) IS NOT NULL
+)
 SELECT
+    date_basis,
     date(
-        collected_date,
-        '-' || ((CAST(strftime('%w', collected_date) AS INTEGER) + 6) % 7)
+        posting_date,
+        '-' || ((CAST(strftime('%w', posting_date) AS INTEGER) + 6) % 7)
             || ' days'
     ) AS week_start,
     COUNT(*) AS n
-FROM jobs
-WHERE is_core_data_role = 1
-  AND collected_date IS NOT NULL
-  AND date(collected_date) IS NOT NULL
-GROUP BY week_start
-ORDER BY week_start;
+FROM posting_dates
+GROUP BY date_basis, week_start
+ORDER BY date_basis, week_start;
 
 -- Q8: Applicant count by fresh-graduate title vs other core-role titles
 WITH experience_groups AS (
@@ -297,3 +308,39 @@ SELECT
 FROM ranked_applicants
 GROUP BY experience_level
 ORDER BY experience_level;
+
+-- Q9: Weekly search totals by term and location, including PH vs Cebu share
+WITH weekly_search AS (
+    SELECT
+        date(
+            collected_date,
+            '-' || ((CAST(strftime('%w', collected_date) AS INTEGER) + 6) % 7)
+                || ' days'
+        ) AS week_start,
+        term,
+        LOWER(location) AS location,
+        SUM(total) AS total,
+        SUM(results_saved) AS results_saved,
+        COUNT(*) AS n,
+        COUNT(total) AS total_n
+    FROM search_totals
+    WHERE collected_date IS NOT NULL
+      AND date(collected_date) IS NOT NULL
+    GROUP BY week_start, term, LOWER(location)
+)
+SELECT
+    week_start,
+    term,
+    location,
+    total,
+    results_saved,
+    n,
+    total_n,
+    SUM(total) OVER (PARTITION BY week_start, term) AS term_week_total,
+    ROUND(
+        100.0 * total
+            / NULLIF(SUM(total) OVER (PARTITION BY week_start, term), 0),
+        1
+    ) AS share_pct
+FROM weekly_search
+ORDER BY week_start, term, location;

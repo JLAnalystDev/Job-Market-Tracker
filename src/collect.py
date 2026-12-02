@@ -1,6 +1,7 @@
 """Collect JobStreet PH listings using the configured Apify actor."""
 
 import argparse
+import csv
 import json
 import logging
 import os
@@ -18,6 +19,7 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 ACTOR_ID = "blackfalcondata/jobstreet-scraper"
 LOGGER = logging.getLogger("collect")
 DATASET_PAGE_SIZE = 1_000
+SEARCH_TOTALS_PATH = ROOT_DIR / "Data" / "search_totals.csv"
 
 
 def load_search_config() -> tuple[list[str], str, str | None, list[str | None]]:
@@ -176,6 +178,72 @@ def save_dataset_items(
     return len(items)
 
 
+def parse_run_total(log_content: Any) -> int | None:
+    if isinstance(log_content, bytes):
+        log_content = log_content.decode("utf-8", errors="replace")
+    if not isinstance(log_content, str):
+        return None
+
+    for line in log_content.splitlines():
+        if not re.search(r"\bPage\s+1\b", line, re.IGNORECASE):
+            continue
+        match = re.search(r"\[total:\s*(\d+)\b", line, re.IGNORECASE)
+        if match:
+            return int(match.group(1))
+    return None
+
+
+def append_search_total(
+    term: str,
+    location: str | None,
+    total: int | None,
+    results_saved: int,
+) -> None:
+    SEARCH_TOTALS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    needs_header = (
+        not SEARCH_TOTALS_PATH.exists() or SEARCH_TOTALS_PATH.stat().st_size == 0
+    )
+    with SEARCH_TOTALS_PATH.open("a", encoding="utf-8", newline="") as output_file:
+        writer = csv.writer(output_file)
+        if needs_header:
+            writer.writerow(
+                ["collected_date", "term", "location", "total", "results_saved"]
+            )
+        writer.writerow(
+            [
+                datetime.now().astimezone().date().isoformat(),
+                term,
+                term_slug(location) if location else "ph",
+                "" if total is None else total,
+                results_saved,
+            ]
+        )
+
+
+def read_run_total(client: ApifyClient, run_id: str | None) -> int | None:
+    if not run_id:
+        LOGGER.warning("Actor response has no run ID; storing an empty search total")
+        return None
+    try:
+        log_content = client.run(run_id).log().get()
+    except Exception as error:
+        LOGGER.warning(
+            "Could not read log for run %s; storing an empty search total: %s",
+            run_id,
+            error,
+        )
+        return None
+
+    total = parse_run_total(log_content)
+    if total is None:
+        LOGGER.warning(
+            "Could not parse a '[total: N' value from the Page 1 log line for run %s; "
+            "storing an empty search total",
+            run_id,
+        )
+    return total
+
+
 def collect_term(
     client: ApifyClient,
     query: str,
@@ -200,12 +268,16 @@ def collect_term(
         raise RuntimeError(f"Apify actor returned no dataset for query {query!r}")
 
     items = fetch_dataset_items(client, dataset_id)
-    return save_dataset_items(
+    results_saved = save_dataset_items(
         items,
         term_slug(query),
         f"query={query!r} location={location!r}",
         location,
     )
+    run_id = response_value(run, "id", "id")
+    total = read_run_total(client, str(run_id) if run_id else None)
+    append_search_total(query, location, total, results_saved)
+    return results_saved
 
 
 def collect_run_id(client: ApifyClient, run_id: str) -> int:

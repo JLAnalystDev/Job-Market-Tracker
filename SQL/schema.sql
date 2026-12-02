@@ -22,6 +22,8 @@ CREATE TABLE jobs (
     posted_date         TEXT,
     scraped_at          TEXT,
     collected_date      TEXT,
+    first_seen_date     TEXT,
+    last_seen_date      TEXT,
     applicant_count     INTEGER,
     company_industry    TEXT,
     company_size        TEXT,
@@ -45,4 +47,12 @@ CREATE TABLE job_skills (
     job_id   TEXT REFERENCES jobs(job_id),
     skill_id INTEGER REFERENCES skills(skill_id),
     PRIMARY KEY (job_id, skill_id)
+);
+
+CREATE TABLE search_totals (
+    collected_date TEXT,
+    term           TEXT,
+    location       TEXT,
+    total          INTEGER,
+    results_saved  INTEGER
 );

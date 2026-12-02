@@ -12,6 +12,7 @@ DATABASE_PATH = ROOT_DIR / "Data" / "jobs.db"
 SCHEMA_PATH = ROOT_DIR / "SQL" / "schema.sql"
 JOBS_CSV = ROOT_DIR / "Data" / "Clean" / "jobs_clean.csv"
 JOB_SKILLS_CSV = ROOT_DIR / "Data" / "Clean" / "job_skills.csv"
+SEARCH_TOTALS_CSV = ROOT_DIR / "Data" / "search_totals.csv"
 
 JOB_COLUMN_MAP = {
     "jobId": "job_id",
@@ -37,6 +38,8 @@ JOB_COLUMN_MAP = {
     "postedDate": "posted_date",
     "scrapedAt": "scraped_at",
     "collected_date": "collected_date",
+    "first_seen_date": "first_seen_date",
+    "last_seen_date": "last_seen_date",
     "applicantCount": "applicant_count",
     "companyIndustry": "company_industry",
     "companySize": "company_size",
@@ -125,9 +128,30 @@ def _parse_value(value: str | None, column: str, row_number: int) -> Any:
     return text
 
 
+def _parse_count(
+    value: str | None,
+    column: str,
+    row_number: int,
+    *,
+    optional: bool = False,
+) -> int | None:
+    if value is None or not value.strip():
+        if optional:
+            return None
+        raise ValueError(f"CSV row {row_number} has no {column}")
+    try:
+        parsed = int(value.strip())
+    except ValueError as error:
+        raise ValueError(f"CSV row {row_number} has invalid integer in {column}") from error
+    if parsed < 0:
+        raise ValueError(f"CSV row {row_number} has negative integer in {column}")
+    return parsed
+
+
 def _reset_database(connection: sqlite3.Connection, schema: str) -> None:
     connection.executescript(
         """
+        DROP TABLE IF EXISTS search_totals;
         DROP TABLE IF EXISTS job_skills;
         DROP TABLE IF EXISTS skills;
         DROP TABLE IF EXISTS jobs;
@@ -141,10 +165,12 @@ def load_data(
     schema_path: Path = SCHEMA_PATH,
     jobs_path: Path = JOBS_CSV,
     job_skills_path: Path = JOB_SKILLS_CSV,
+    search_totals_path: Path = SEARCH_TOTALS_CSV,
 ) -> dict[str, int]:
     schema = schema_path.read_text(encoding="utf-8")
     _, job_rows = _read_csv(jobs_path)
     _, skill_rows = _read_csv(job_skills_path)
+    _, search_total_rows = _read_csv(search_totals_path)
 
     database_path.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(database_path) as connection:
@@ -190,11 +216,42 @@ def load_data(
                 (job_id, skill_id),
             )
 
+        for row_number, row in enumerate(search_total_rows, start=2):
+            collected_date = _required_value(
+                row.get("collected_date"),
+                "collected_date",
+                row_number,
+            )
+            term = _required_value(row.get("term"), "term", row_number)
+            location = _required_value(row.get("location"), "location", row_number)
+            total = _parse_count(
+                row.get("total"),
+                "total",
+                row_number,
+                optional=True,
+            )
+            results_saved = _parse_count(
+                row.get("results_saved"),
+                "results_saved",
+                row_number,
+            )
+            connection.execute(
+                """
+                INSERT INTO search_totals
+                    (collected_date, term, location, total, results_saved)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (collected_date, term, location, total, results_saved),
+            )
+
         counts = {
             "jobs": connection.execute("SELECT COUNT(*) FROM jobs").fetchone()[0],
             "skills": connection.execute("SELECT COUNT(*) FROM skills").fetchone()[0],
             "job_skills": connection.execute(
                 "SELECT COUNT(*) FROM job_skills"
+            ).fetchone()[0],
+            "search_totals": connection.execute(
+                "SELECT COUNT(*) FROM search_totals"
             ).fetchone()[0],
         }
     return counts
@@ -205,6 +262,7 @@ def main() -> None:
     print(f"Loaded jobs: {counts['jobs']}")
     print(f"Loaded skills: {counts['skills']}")
     print(f"Loaded job-skill links: {counts['job_skills']}")
+    print(f"Loaded search totals: {counts['search_totals']}")
 
 
 if __name__ == "__main__":

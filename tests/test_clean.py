@@ -125,6 +125,8 @@ def test_deduplicates_by_latest_scraped_at_and_unions_search_terms():
     assert len(cleaned) == 1
     assert cleaned[0]["title"] == "Senior Data Analyst"
     assert cleaned[0]["search_terms"] == "data analyst; reporting analyst"
+    assert cleaned[0]["first_seen_date"] == "2026-12-01"
+    assert cleaned[0]["last_seen_date"] == "2026-12-02"
     assert descriptions == [{"jobId": "job-1", "description": "New description"}]
 
 
@@ -318,6 +320,8 @@ def test_clean_data_reads_all_raw_files_and_writes_only_safe_jobs_csv(tmp_path):
     assert summary["is_broad_analyst"] == 0
     assert rows[0]["title"] == "Data Entry Associate"
     assert rows[0]["company"] == "Café ₱"
+    assert rows[0]["first_seen_date"] == "2026-12-02"
+    assert rows[0]["last_seen_date"] == "2026-12-03"
     assert rows[0]["is_core_data_role"] == "False"
     assert rows[0]["is_broad_analyst"] == "False"
     assert "contactEmail" not in rows[0]

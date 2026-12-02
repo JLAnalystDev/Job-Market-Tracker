@@ -6,3 +6,4 @@ __pycache__/
 Data/Raw/
 Data/jobs.db
 Data/Clean/descriptions_local.csv
+logs/

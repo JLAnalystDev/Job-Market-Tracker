@@ -1,3 +1,4 @@
+import csv
 import json
 import re
 from datetime import datetime
@@ -27,9 +28,10 @@ class FakeDataset:
 
 
 class FakeClient:
-    def __init__(self, run, dataset):
+    def __init__(self, run, dataset, log_text=""):
         self.run_response = run
         self.dataset_response = dataset
+        self.log_text = log_text
         self.actor_calls = 0
         self.run_ids = []
         self.dataset_ids = []
@@ -40,7 +42,10 @@ class FakeClient:
 
     def run(self, run_id):
         self.run_ids.append(run_id)
-        return SimpleNamespace(get=lambda: self.run_response)
+        return SimpleNamespace(
+            get=lambda: self.run_response,
+            log=lambda: SimpleNamespace(get=lambda: self.log_text),
+        )
 
     def dataset(self, dataset_id):
         self.dataset_ids.append(dataset_id)
@@ -50,10 +55,13 @@ class FakeClient:
 def test_collect_term_accepts_pydantic_run_and_dataset_page(tmp_path, monkeypatch):
     dataset = FakeDataset([DatasetPage(items=[DatasetItem(job_id="abc")])])
     client = FakeClient(
-        SimpleNamespace(default_dataset_id="dataset-1"),
+        SimpleNamespace(id="run-1", default_dataset_id="dataset-1"),
         dataset,
+        "Page 1 [total: 58, pageSize: 20]",
     )
     monkeypatch.setattr(collect, "ROOT_DIR", tmp_path)
+    totals_path = tmp_path / "Data" / "search_totals.csv"
+    monkeypatch.setattr(collect, "SEARCH_TOTALS_PATH", totals_path)
 
     assert collect.collect_term(client, "data analyst", 20) == 1
     output = next((tmp_path / "Data" / "Raw").glob("jobstreet_data-analyst_*.json"))
@@ -63,6 +71,45 @@ def test_collect_term_accepts_pydantic_run_and_dataset_page(tmp_path, monkeypatc
     )
     assert json.loads(output.read_text(encoding="utf-8")) == [{"job_id": "abc"}]
     assert client.dataset_ids == ["dataset-1"]
+    with totals_path.open(encoding="utf-8", newline="") as input_file:
+        rows = list(csv.DictReader(input_file))
+    assert rows[0]["term"] == "data analyst"
+    assert rows[0]["location"] == "ph"
+    assert rows[0]["total"] == "58"
+    assert rows[0]["results_saved"] == "1"
+    assert client.run_ids == ["run-1"]
+
+
+def test_collect_term_logs_parse_warning_and_writes_blank_total(
+    tmp_path,
+    monkeypatch,
+    caplog,
+):
+    dataset = FakeDataset([{"items": []}])
+    client = FakeClient(
+        {"id": "run-2", "defaultDatasetId": "dataset-2"},
+        dataset,
+        "Page 1 completed without a total",
+    )
+    monkeypatch.setattr(collect, "ROOT_DIR", tmp_path)
+    totals_path = tmp_path / "Data" / "search_totals.csv"
+    monkeypatch.setattr(collect, "SEARCH_TOTALS_PATH", totals_path)
+
+    assert collect.collect_term(client, "data analyst", 20, location="Cebu") == 0
+
+    with totals_path.open(encoding="utf-8", newline="") as input_file:
+        rows = list(csv.DictReader(input_file))
+    assert rows[0]["location"] == "cebu"
+    assert rows[0]["total"] == ""
+    assert rows[0]["results_saved"] == "0"
+    assert "Could not parse" in caplog.text
+
+
+def test_parse_run_total_uses_page_one_only():
+    assert collect.parse_run_total(
+        "Page 2 [total: 999]\nPage 1 [total: 58, pageSize: 20]"
+    ) == 58
+    assert collect.parse_run_total("Page 2 [total: 999]") is None
 
 
 def test_collect_run_id_fetches_existing_run_without_starting_actor(
