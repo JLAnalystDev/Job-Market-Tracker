@@ -3,6 +3,8 @@
 import csv
 import json
 import math
+import argparse
+import random
 import re
 from collections import Counter
 from datetime import date, datetime, timezone
@@ -18,6 +20,7 @@ CLEAN_DIR = ROOT_DIR / "Data" / "Clean"
 JOBS_CSV = CLEAN_DIR / "jobs_clean.csv"
 DESCRIPTIONS_CSV = CLEAN_DIR / "descriptions_local.csv"
 LOCATIONS_YAML = ROOT_DIR / "config" / "locations.yaml"
+TITLE_FILTERS_YAML = ROOT_DIR / "config" / "title_filters.yaml"
 
 PII_FIELDS = {
     "contactname",
@@ -65,21 +68,16 @@ JOB_FIELDS = [
     "is_naga",
     "is_metro_manila",
     "is_davao",
-    "is_relevant",
+    "is_naga_bicol",
+    "is_core_data_role",
+    "is_broad_analyst",
 ]
 
 TITLE_NOISE = re.compile(
     r"\b(?:open\s+for\s+fresh\s+grads?(?:uate)?s?|urgent|hiring|wfh)\b",
     re.IGNORECASE,
 )
-RELEVANCE_TERMS = re.compile(
-    r"\b(?:data|analyst|analytics|bi|business\s+intelligence|reporting|mis)\b",
-    re.IGNORECASE,
-)
-RELEVANCE_EXCLUSIONS = re.compile(
-    r"\b(?:data\s+entry|real[\s-]+time\s+analyst|customer\s+service)\b",
-    re.IGNORECASE,
-)
+ANALYST_TERM = re.compile(r"\banalyst\b", re.IGNORECASE)
 BRACKETED_TEXT = re.compile(r"\([^)]*\)|\[[^\]]*\]|\{[^}]*\}")
 SPACE = re.compile(r"\s+")
 
@@ -111,10 +109,52 @@ def clean_title(title: Any) -> str:
     return value
 
 
-def is_relevant_title(title_clean: str) -> bool:
-    return bool(RELEVANCE_TERMS.search(title_clean)) and not bool(
-        RELEVANCE_EXCLUSIONS.search(title_clean)
+def _compile_phrase_pattern(phrases: Any, setting_name: str) -> re.Pattern[str]:
+    if not isinstance(phrases, list) or not all(
+        isinstance(phrase, str) and phrase.strip() for phrase in phrases
+    ):
+        raise ValueError(f"{setting_name} must be a list of non-empty strings")
+    alternatives = [
+        r"[\s-]+".join(re.escape(word) for word in phrase.casefold().split())
+        for phrase in phrases
+    ]
+    if not alternatives:
+        return re.compile(r"(?!)")
+    return re.compile(rf"\b(?:{'|'.join(alternatives)})\b", re.IGNORECASE)
+
+
+def load_title_filters(path: Path = TITLE_FILTERS_YAML) -> dict[str, re.Pattern[str]]:
+    with path.open(encoding="utf-8") as config_file:
+        config = yaml.safe_load(config_file)
+    if not isinstance(config, dict):
+        raise ValueError(f"{path} must contain a YAML mapping")
+
+    return {
+        "core_terms": _compile_phrase_pattern(config.get("core_terms"), "core_terms"),
+        "core_exclusions": _compile_phrase_pattern(
+            config.get("core_exclusions"),
+            "core_exclusions",
+        ),
+        "broad_exclusions": _compile_phrase_pattern(
+            config.get("broad_exclusions"),
+            "broad_exclusions",
+        ),
+    }
+
+
+def classify_title(
+    title_clean: str,
+    title_filters: dict[str, re.Pattern[str]],
+) -> tuple[bool, bool]:
+    is_core = bool(title_filters["core_terms"].search(title_clean)) and not bool(
+        title_filters["core_exclusions"].search(title_clean)
     )
+    is_broad = (
+        bool(ANALYST_TERM.search(title_clean))
+        and not is_core
+        and not bool(title_filters["broad_exclusions"].search(title_clean))
+    )
+    return is_core, is_broad
 
 
 def _text(value: Any) -> str:
@@ -140,7 +180,25 @@ def _configured_names(value: Any) -> list[str]:
     return []
 
 
-def parse_city(record: dict[str, Any], locations: dict[str, Any]) -> str:
+def _region_label(value: Any, locations: dict[str, Any]) -> str | None:
+    normalized = _normalized_place(value)
+    if not normalized:
+        return None
+
+    regions = locations.get("regions", {})
+    bicol_states = {
+        _normalized_place(name) for name in _configured_names(regions.get("bicol", []))
+    }
+    if normalized in bicol_states or normalized in {"bicol", "bicol region"}:
+        return "Bicol"
+
+    for label in _configured_names(regions.get("region_names", [])):
+        if normalized == _normalized_place(label):
+            return label
+    return None
+
+
+def parse_city(record: dict[str, Any], locations: dict[str, Any]) -> str | None:
     location = _text(record.get("location"))
     suburb = _text(record.get("locationSuburb"))
     state = _text(record.get("locationState"))
@@ -157,6 +215,15 @@ def parse_city(record: dict[str, Any], locations: dict[str, Any]) -> str:
         for group in named_groups
         for name in _configured_names(group)
     ]
+    region_names = {
+        _normalized_place(name)
+        for name in _configured_names(locations.get("regions", {}).get("region_names", []))
+    }
+    region_names.update({"bicol", "bicol region"})
+
+    def city_or_region(candidate: str) -> str | None:
+        candidate = candidate.strip()
+        return None if _normalized_place(candidate) in region_names else candidate
 
     for component in reversed(components):
         component_key = _normalized_place(component)
@@ -166,7 +233,7 @@ def parse_city(record: dict[str, Any], locations: dict[str, Any]) -> str:
             canonical for canonical, known_key in known_names if component_key == known_key
         ]
         if matching_names:
-            return max(matching_names, key=len)
+            return city_or_region(max(matching_names, key=len))
 
     # Prefer the part immediately before the province/state when it is present.
     state_indexes = [
@@ -175,32 +242,34 @@ def parse_city(record: dict[str, Any], locations: dict[str, Any]) -> str:
         if _normalized_place(component) == state_key
     ]
     if state_indexes and state_indexes[0] > 0:
-        return re.sub(
+        candidate = re.sub(
             r"\s+(?:city|municipality)$",
             "",
             components[state_indexes[0] - 1],
             flags=re.IGNORECASE,
         ).strip()
+        return city_or_region(candidate)
 
     if components:
         candidate = components[0]
         if state_key and _normalized_place(candidate) == state_key and len(components) > 1:
             candidate = components[1]
-        return re.sub(
+        candidate = re.sub(
             r"\s+(?:city|municipality)$",
             "",
             candidate,
             flags=re.IGNORECASE,
         ).strip()
+        return city_or_region(candidate)
 
     # A suburb is not necessarily a city; use it only when no location string exists.
-    return suburb
+    return city_or_region(suburb) if suburb else None
 
 
 def location_flags(
     record: dict[str, Any],
     locations: dict[str, Any],
-) -> tuple[str, str, bool, bool, bool, bool]:
+) -> tuple[str | None, str, bool, bool, bool, bool, bool]:
     city = parse_city(record, locations)
     city_key = _normalized_place(city)
     state_key = _normalized_place(record.get("locationState"))
@@ -221,6 +290,18 @@ def location_flags(
         else "cebu"
     )
     is_naga = city_key == naga_city and state_key == naga_province
+    naga_bicol_config = locations.get("naga_bicol", {})
+    naga_bicol_city = (
+        _normalized_place(naga_bicol_config.get("city"))
+        if isinstance(naga_bicol_config, dict)
+        else "naga"
+    )
+    naga_bicol_province = (
+        _normalized_place(naga_bicol_config.get("province"))
+        if isinstance(naga_bicol_config, dict)
+        else "camarines sur"
+    )
+    is_naga_bicol = city_key == naga_bicol_city and state_key == naga_bicol_province
     is_metro_cebu = city_key in (cebu_names | {"cebu"}) and state_key == "cebu"
 
     regions = locations.get("regions", {})
@@ -243,6 +324,18 @@ def location_flags(
         for part in location_text.split(",")
         if part.strip()
     )
+    bicol_states = {
+        _normalized_place(name) for name in _configured_names(regions.get("bicol", []))
+    }
+    is_bicol = state_key in bicol_states
+    named_region = next(
+        (
+            label
+            for value in (record.get("locationState"), *location_text.split(","))
+            if (label := _region_label(value, locations)) is not None
+        ),
+        None,
+    )
 
     if remote_location:
         region = "Remote"
@@ -252,11 +345,23 @@ def location_flags(
         region = "Metro Manila"
     elif is_davao:
         region = "Davao"
+    elif is_bicol:
+        region = "Bicol"
+    elif named_region:
+        region = named_region
     else:
         other = regions.get("other", "Other")
         region = _text(other) or "Other"
 
-    return city, region, is_metro_cebu, is_naga, is_metro_manila, is_davao
+    return (
+        city,
+        region,
+        is_metro_cebu,
+        is_naga,
+        is_naga_bicol,
+        is_metro_manila,
+        is_davao,
+    )
 
 
 def normalize_work_arrangement(value: Any) -> str:
@@ -339,11 +444,17 @@ def _search_queries(record: dict[str, Any]) -> set[str]:
     return set()
 
 
-def transform_record(record: dict[str, Any], locations: dict[str, Any]) -> tuple[dict[str, Any], str]:
+def transform_record(
+    record: dict[str, Any],
+    locations: dict[str, Any],
+    title_filters: dict[str, re.Pattern[str]] | None = None,
+) -> tuple[dict[str, Any], str]:
     safe_record = drop_pii_fields(record)
     job_id = _text(safe_record.get("jobId"))
     if not job_id:
         raise ValueError("Raw job record is missing jobId")
+    if title_filters is None:
+        title_filters = load_title_filters()
 
     salary_min = _number(safe_record.get("salaryMin"))
     salary_max = _number(safe_record.get("salaryMax"))
@@ -356,12 +467,18 @@ def transform_record(record: dict[str, Any], locations: dict[str, Any]) -> tuple
         for amount in (monthly_min, monthly_max)
     )
 
-    city, region, is_metro_cebu, is_naga, is_metro_manila, is_davao = location_flags(
-        safe_record,
-        locations,
-    )
+    (
+        city,
+        region,
+        is_metro_cebu,
+        is_naga,
+        is_naga_bicol,
+        is_metro_manila,
+        is_davao,
+    ) = location_flags(safe_record, locations)
     title = _text(safe_record.get("title"))
     title_clean = clean_title(title)
+    is_core_data_role, is_broad_analyst = classify_title(title_clean, title_filters)
     scraped_at = _text(safe_record.get("scrapedAt"))
     output = {
         "jobId": job_id,
@@ -396,7 +513,9 @@ def transform_record(record: dict[str, Any], locations: dict[str, Any]) -> tuple
         "is_naga": is_naga,
         "is_metro_manila": is_metro_manila,
         "is_davao": is_davao,
-        "is_relevant": is_relevant_title(title_clean),
+        "is_naga_bicol": is_naga_bicol,
+        "is_core_data_role": is_core_data_role,
+        "is_broad_analyst": is_broad_analyst,
     }
     return output, _description(safe_record)
 
@@ -414,7 +533,10 @@ def _record_is_newer(candidate: dict[str, Any], current: dict[str, Any]) -> bool
 def clean_records(
     records: Iterable[dict[str, Any]],
     locations: dict[str, Any],
+    title_filters: dict[str, re.Pattern[str]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]], int]:
+    if title_filters is None:
+        title_filters = load_title_filters()
     deduplicated: dict[str, dict[str, Any]] = {}
     rows_in = 0
 
@@ -424,7 +546,7 @@ def clean_records(
             raise ValueError("Raw JSON records must be objects")
         # Sanitize PII before reading or transforming any other fields.
         safe_record = drop_pii_fields(raw_record)
-        row, description = transform_record(safe_record, locations)
+        row, description = transform_record(safe_record, locations, title_filters)
         job_id = row["jobId"]
         search_terms = _search_queries(safe_record)
 
@@ -476,9 +598,14 @@ def _read_raw_records(raw_dir: Path) -> list[dict[str, Any]]:
     return records
 
 
-def _write_csv(path: Path, fieldnames: list[str], rows: Iterable[dict[str, Any]]) -> None:
+def _write_csv(
+    path: Path,
+    fieldnames: list[str],
+    rows: Iterable[dict[str, Any]],
+    encoding: str = "utf-8",
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8", newline="") as output_file:
+    with path.open("w", encoding=encoding, newline="") as output_file:
         writer = csv.DictWriter(output_file, fieldnames=fieldnames, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
@@ -489,41 +616,77 @@ def clean_data(
     jobs_path: Path = JOBS_CSV,
     descriptions_path: Path = DESCRIPTIONS_CSV,
     locations_path: Path = LOCATIONS_YAML,
+    title_filters_path: Path = TITLE_FILTERS_YAML,
+    write_descriptions: bool = True,
 ) -> dict[str, Any]:
     with locations_path.open(encoding="utf-8") as config_file:
         locations = yaml.safe_load(config_file)
     if not isinstance(locations, dict):
         raise ValueError(f"{locations_path} must contain a YAML mapping")
+    title_filters = load_title_filters(title_filters_path)
 
     raw_records = _read_raw_records(raw_dir)
-    cleaned_rows, descriptions, rows_in = clean_records(raw_records, locations)
-    _write_csv(jobs_path, JOB_FIELDS, cleaned_rows)
-    _write_csv(descriptions_path, ["jobId", "description"], descriptions)
+    cleaned_rows, descriptions, rows_in = clean_records(
+        raw_records,
+        locations,
+        title_filters,
+    )
+    _write_csv(jobs_path, JOB_FIELDS, cleaned_rows, encoding="utf-8-sig")
+    if write_descriptions:
+        _write_csv(descriptions_path, ["jobId", "description"], descriptions)
 
-    relevant_count = sum(bool(row["is_relevant"]) for row in cleaned_rows)
+    core_count = sum(bool(row["is_core_data_role"]) for row in cleaned_rows)
+    broad_count = sum(bool(row["is_broad_analyst"]) for row in cleaned_rows)
     salary_count = sum(bool(row["has_salary"]) for row in cleaned_rows)
     region_counts = Counter(row["region"] for row in cleaned_rows)
+    core_region_counts = Counter(
+        row["region"] for row in cleaned_rows if row["is_core_data_role"]
+    )
     return {
         "rows_in": rows_in,
         "rows_out": len(cleaned_rows),
         "duplicates_removed": rows_in - len(cleaned_rows),
-        "is_relevant": relevant_count,
+        "is_core_data_role": core_count,
+        "is_broad_analyst": broad_count,
         "region_counts": region_counts,
+        "core_region_counts": core_region_counts,
         "salary_coverage": salary_count / len(cleaned_rows) if cleaned_rows else 0.0,
+        "is_naga": sum(bool(row["is_naga"]) for row in cleaned_rows),
+        "is_naga_bicol": sum(bool(row["is_naga_bicol"]) for row in cleaned_rows),
+        "core_titles": list(
+            dict.fromkeys(
+                row["title"] for row in cleaned_rows if row["is_core_data_role"] and row["title"]
+            )
+        ),
     }
 
 
 def main() -> None:
-    summary = clean_data()
+    parser = argparse.ArgumentParser(description="Clean collected JobStreet listings.")
+    parser.add_argument(
+        "--jobs-only",
+        action="store_true",
+        help="Write only jobs_clean.csv; leave descriptions_local.csv unchanged.",
+    )
+    args = parser.parse_args()
+    summary = clean_data(write_descriptions=not args.jobs_only)
     print("Cleaning summary")
-    print(f"Rows in: {summary['rows_in']}")
     print(f"Rows out: {summary['rows_out']}")
-    print(f"Duplicates removed: {summary['duplicates_removed']}")
-    print(f"is_relevant count: {summary['is_relevant']}")
+    print(f"Core data roles: {summary['is_core_data_role']}")
+    print(f"Broad analyst roles: {summary['is_broad_analyst']}")
     print("Count by region:")
     for region, count in sorted(summary["region_counts"].items()):
         print(f"  {region}: {count}")
+    print("Core data roles by region:")
+    for region, count in sorted(summary["core_region_counts"].items()):
+        print(f"  {region}: {count}")
     print(f"Salary coverage: {summary['salary_coverage']:.1%}")
+    print(f"is_naga: {summary['is_naga']}")
+    print(f"is_naga_bicol: {summary['is_naga_bicol']}")
+    core_titles = summary["core_titles"]
+    print(f"Random core titles ({min(20, len(core_titles))}):")
+    for title in random.sample(core_titles, min(20, len(core_titles))):
+        print(f"  - {title}")
 
 
 if __name__ == "__main__":

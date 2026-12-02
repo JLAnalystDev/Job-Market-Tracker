@@ -12,6 +12,9 @@ metro_cebu:
 naga:
   city: Naga
   province: Cebu
+naga_bicol:
+  city: Naga
+  province: Camarines Sur
 regions:
   metro_manila:
     - Metro Manila
@@ -34,6 +37,30 @@ regions:
   davao:
     - Davao
     - Davao City
+  bicol:
+    - Camarines Norte
+    - Camarines Sur
+    - Albay
+    - Sorsogon
+    - Catanduanes
+    - Masbate
+  region_names:
+    - Bicol
+    - Bicol Region
+    - Central Visayas
+    - Central Luzon
+    - Calabarzon
+    - Mimaropa
+    - Western Visayas
+    - Eastern Visayas
+    - Zamboanga Peninsula
+    - Northern Mindanao
+    - Davao Region
+    - Soccsksargen
+    - Caraga
+    - Cordillera Administrative Region
+    - Ilocos Region
+    - Cagayan Valley
   remote:
     - Remote
   other: Other

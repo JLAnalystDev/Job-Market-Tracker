@@ -1,0 +1,20 @@
+core_terms:
+  - data
+  - bi
+  - business intelligence
+  - analytics
+  - reporting
+  - mis
+core_exclusions:
+  - data entry
+  - real time analyst
+  - customer service
+  - quality
+  - actuarial
+  - trade
+  - workforce
+  - procurement
+broad_exclusions:
+  - data entry
+  - real time analyst
+  - customer service

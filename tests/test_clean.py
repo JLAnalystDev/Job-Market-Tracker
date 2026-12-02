@@ -48,9 +48,12 @@ def location_config():
             "Naga",
         ],
         "naga": {"city": "Naga", "province": "Cebu"},
+        "naga_bicol": {"city": "Naga", "province": "Camarines Sur"},
         "regions": {
             "metro_manila": ["Metro Manila", "Manila", "Quezon City", "Makati", "Taguig", "Pasig"],
             "davao": ["Davao", "Davao City"],
+            "bicol": ["Camarines Sur", "Albay", "Sorsogon", "Camarines Norte", "Catanduanes", "Masbate"],
+            "region_names": ["Bicol", "Central Visayas", "Central Luzon", "Calabarzon"],
             "remote": ["Remote"],
             "other": "Other",
         },
@@ -145,10 +148,34 @@ def test_naga_cebu_is_not_confused_with_naga_camarines_sur():
     assert cebu["region"] == "Metro Cebu"
     assert cebu["is_metro_cebu"] is True
     assert cebu["is_naga"] is True
+    assert cebu["is_naga_bicol"] is False
     assert camarines_sur["city"] == "Naga"
-    assert camarines_sur["region"] == "Other"
+    assert camarines_sur["region"] == "Bicol"
     assert camarines_sur["is_metro_cebu"] is False
     assert camarines_sur["is_naga"] is False
+    assert camarines_sur["is_naga_bicol"] is True
+
+
+def test_region_labels_are_not_written_as_cities():
+    records = [
+        fixture_record(
+            jobId="central-visayas",
+            location="Central Visayas",
+            locationState="Central Visayas",
+        ),
+        fixture_record(
+            jobId="central-luzon",
+            location="Central Luzon",
+            locationState="Central Luzon",
+        ),
+    ]
+
+    cleaned, _, _ = clean.clean_records(records, location_config())
+
+    assert cleaned[0]["city"] is None
+    assert cleaned[0]["region"] == "Central Visayas"
+    assert cleaned[1]["city"] is None
+    assert cleaned[1]["region"] == "Central Luzon"
 
 
 def test_location_flags_for_metro_manila_and_davao():
@@ -178,14 +205,24 @@ def test_location_flags_for_metro_manila_and_davao():
     assert davao["is_metro_manila"] is False
 
 
-def test_is_relevant_exclusions_and_title_normalization():
+def test_core_and_broad_role_flags_and_title_normalization():
+    filters = clean.load_title_filters()
     relevant = clean.clean_title("  JR. Data Analyst (Fresh Grads) | WFH ")
     assert relevant == "junior data analyst"
     assert clean.clean_title("SR Hiring Analyst - Urgent WFH") == "senior analyst"
-    assert clean.is_relevant_title(relevant) is True
-    assert clean.is_relevant_title(clean.clean_title("Data Entry Associate")) is False
-    assert clean.is_relevant_title(clean.clean_title("Real Time Analyst (BPO)")) is False
-    assert clean.is_relevant_title(clean.clean_title("Customer Service Analyst")) is False
+    assert clean.classify_title(clean.clean_title("Data Analyst"), filters) == (True, False)
+    assert clean.classify_title(clean.clean_title("Trade Life Cycle Analyst"), filters) == (
+        False,
+        True,
+    )
+    assert clean.classify_title(clean.clean_title("Real Time Analyst"), filters) == (
+        False,
+        False,
+    )
+    assert clean.classify_title(clean.clean_title("Data Entry Associate"), filters) == (
+        False,
+        False,
+    )
 
 
 def test_salary_conversion_and_outlier_flag():
@@ -225,6 +262,7 @@ def test_clean_data_reads_all_raw_files_and_writes_only_safe_jobs_csv(tmp_path):
             [
                 fixture_record(
                     title="Data Entry Associate",
+                    company="Café ₱",
                     scrapedAt="2026-12-03T10:00:00Z",
                     salaryMin=None,
                     salaryMax=None,
@@ -254,7 +292,8 @@ def test_clean_data_reads_all_raw_files_and_writes_only_safe_jobs_csv(tmp_path):
         locations_path,
     )
 
-    with jobs_path.open(encoding="utf-8", newline="") as input_file:
+    assert jobs_path.read_bytes().startswith(b"\xef\xbb\xbf")
+    with jobs_path.open(encoding="utf-8-sig", newline="") as input_file:
         rows = list(csv.DictReader(input_file))
     with descriptions_path.open(encoding="utf-8", newline="") as input_file:
         description_rows = list(csv.DictReader(input_file))
@@ -262,10 +301,45 @@ def test_clean_data_reads_all_raw_files_and_writes_only_safe_jobs_csv(tmp_path):
     assert summary["rows_in"] == 2
     assert summary["rows_out"] == 1
     assert summary["duplicates_removed"] == 1
-    assert summary["is_relevant"] == 0
+    assert summary["is_core_data_role"] == 0
+    assert summary["is_broad_analyst"] == 0
     assert rows[0]["title"] == "Data Entry Associate"
+    assert rows[0]["company"] == "Café ₱"
+    assert rows[0]["is_core_data_role"] == "False"
+    assert rows[0]["is_broad_analyst"] == "False"
     assert "contactEmail" not in rows[0]
     assert "description" not in rows[0]
     assert description_rows == [
         {"jobId": "job-1", "description": "Skills include SQL and Excel."}
     ]
+
+
+def test_jobs_only_skips_description_output(tmp_path):
+    raw_dir = tmp_path / "Raw"
+    raw_dir.mkdir()
+    (raw_dir / "record.json").write_text(
+        json.dumps([fixture_record()]),
+        encoding="utf-8",
+    )
+    locations_path = tmp_path / "locations.yaml"
+    locations_path.write_text(
+        "metro_cebu: [Cebu City, Naga]\n"
+        "naga: {city: Naga, province: Cebu}\n"
+        "naga_bicol: {city: Naga, province: Camarines Sur}\n"
+        "regions: {metro_manila: [], davao: [], bicol: [], region_names: [], remote: [Remote], other: Other}\n",
+        encoding="utf-8",
+    )
+    jobs_path = tmp_path / "Clean" / "jobs_clean.csv"
+    descriptions_path = tmp_path / "Clean" / "descriptions_local.csv"
+
+    clean.clean_data(
+        raw_dir=raw_dir,
+        jobs_path=jobs_path,
+        descriptions_path=descriptions_path,
+        locations_path=locations_path,
+        write_descriptions=False,
+    )
+
+    assert jobs_path.exists()
+    assert jobs_path.read_bytes().startswith(b"\xef\xbb\xbf")
+    assert not descriptions_path.exists()
