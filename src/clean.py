@@ -6,6 +6,7 @@ import math
 import argparse
 import random
 import re
+import sys
 from collections import Counter
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -662,6 +663,7 @@ def clean_data(
 
 
 def main() -> None:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="Clean collected JobStreet listings.")
     parser.add_argument(
         "--jobs-only",

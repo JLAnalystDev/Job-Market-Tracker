@@ -1,5 +1,7 @@
 import csv
+import io
 import json
+import sys
 
 from src import clean
 
@@ -223,6 +225,17 @@ def test_core_and_broad_role_flags_and_title_normalization():
         False,
         False,
     )
+    for title in (
+        "Data Center Assistant",
+        "Data Encoder",
+        "Data Processing Associate",
+        "Data Annotation Associate",
+    ):
+        assert clean.classify_title(clean.clean_title(title), filters)[0] is False
+    assert clean.classify_title(
+        clean.clean_title("Reference Data Analyst"),
+        filters,
+    ) == (False, True)
 
 
 def test_salary_conversion_and_outlier_flag():
@@ -343,3 +356,30 @@ def test_jobs_only_skips_description_output(tmp_path):
     assert jobs_path.exists()
     assert jobs_path.read_bytes().startswith(b"\xef\xbb\xbf")
     assert not descriptions_path.exists()
+
+
+def test_main_prints_peso_title_with_utf8_stdout(monkeypatch):
+    buffer = io.BytesIO()
+    stdout = io.TextIOWrapper(buffer, encoding="cp1252", errors="strict")
+    monkeypatch.setattr(sys, "stdout", stdout)
+    monkeypatch.setattr(sys, "argv", ["clean.py", "--jobs-only"])
+    monkeypatch.setattr(
+        clean,
+        "clean_data",
+        lambda write_descriptions: {
+            "rows_out": 1,
+            "is_core_data_role": 1,
+            "is_broad_analyst": 0,
+            "region_counts": {},
+            "core_region_counts": {},
+            "salary_coverage": 0.0,
+            "is_naga": 0,
+            "is_naga_bicol": 0,
+            "core_titles": ["Data Analyst ₱"],
+        },
+    )
+
+    clean.main()
+    stdout.flush()
+
+    assert "Data Analyst ₱" in buffer.getvalue().decode("utf-8")

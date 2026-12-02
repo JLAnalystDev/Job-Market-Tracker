@@ -14,6 +14,12 @@ core_exclusions:
   - trade
   - workforce
   - procurement
+  - data center
+  - encoder
+  - data processing
+  - annotation
+  - reference data
+  - ops
 broad_exclusions:
   - data entry
   - real time analyst

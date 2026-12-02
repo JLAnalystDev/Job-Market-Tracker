@@ -22,6 +22,8 @@ Titles are lowercased, whitespace-normalized, standardize junior/senior abbrevia
 
 ## Skill Extraction
 
+Run `python src\extract_skills.py` to read local descriptions from `Data\Clean\descriptions_local.csv` and write `Data\Clean\job_skills.csv` with one `jobId, skill_name` row per detected skill. Aliases and core/broad role exclusions are configured under `config\skills.yaml` and `config\title_filters.yaml`. Matching is case-insensitive and whole-word by default; `R` is case-sensitive (including `RStudio`), and the `Excel` token requires a capital `E`. Descriptions are never copied into the skills output.
+
 ## Database and Analysis
 
 ## Dashboard

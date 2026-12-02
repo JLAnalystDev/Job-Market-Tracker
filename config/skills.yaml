@@ -2,32 +2,86 @@ skills:
   SQL:
     - SQL
     - Structured Query Language
+    - MySQL
+    - PostgreSQL
+    - T-SQL
+    - SQL Server
+    - Oracle SQL
   Excel:
     - Excel
     - Microsoft Excel
-  Python:
-    - Python
+    - MS Excel
+    - advanced Excel
+    - pivot tables
+    - VLOOKUP
+    - XLOOKUP
+    - Power Query
   Power BI:
     - Power BI
     - PowerBI
+    - Power-BI
+    - DAX
   Tableau:
     - Tableau
+  Python:
+    - Python
   R:
     - R
     - RStudio
-  statistics:
+  Looker Studio:
+    - Looker Studio
+  Google Sheets:
+    - Google Sheets
+  VBA/macros:
+    - VBA
+    - macros
+    - macro
+    - VBA/macros
+  Databricks:
+    - Databricks
+  Azure:
+    - Azure
+    - Microsoft Azure
+  AWS:
+    - AWS
+    - Amazon Web Services
+  Snowflake:
+    - Snowflake
+  Alteryx:
+    - Alteryx
+  SAS:
+    - SAS
+  SPSS:
+    - SPSS
+  Qlik:
+    - Qlik
+    - Qlik Sense
+    - QlikView
+  Google Analytics/GA4:
+    - Google Analytics
+    - GA4
+    - Google Analytics 4
+  Statistics:
     - statistics
     - statistical analysis
-  data visualization:
-    - data visualization
-    - data visualisation
-  data analysis:
-    - data analysis
-    - data analytics
   ETL:
     - ETL
     - extract transform load
-  dashboarding:
-    - dashboard
-    - dashboards
-    - dashboarding
+  Data Visualization:
+    - data visualization
+    - data visualisation
+  Data Modeling:
+    - data modeling
+    - data modelling
+  Machine Learning:
+    - machine learning
+    - ML
+  Salesforce:
+    - Salesforce
+  SAP:
+    - SAP
+  Jira:
+    - Jira
+  SSIS:
+    - SSIS
+    - SQL Server Integration Services
